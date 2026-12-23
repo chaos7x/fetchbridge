@@ -8,7 +8,7 @@
 # ==========================================
 # Eigene Stage, damit pip/setuptools NICHT im finalen Laufzeit-Image landen -
 # nur das fertig installierte Package wird per COPY --from übernommen.
-FROM alpine:3@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS builder
+FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS builder
 
 RUN apk add --no-cache \
     python3 \
@@ -37,7 +37,7 @@ COPY --chmod=644 fetchbridge.conf.example /rootfs/etc/fetchbridge/fetchbridge.co
 # ==========================================
 # STUFE 2: FINAL STAGE (schlankes Laufzeit-Image, kein pip/setuptools)
 # ==========================================
-FROM alpine:3@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Ungepufferte Python-Ausgabe für Docker Logs erzwingen. PYTHONPATH macht das
 # Package unabhängig von distro-spezifischen site-packages-Konventionen
