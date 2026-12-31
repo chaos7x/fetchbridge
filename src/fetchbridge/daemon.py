@@ -171,6 +171,9 @@ def run_daemon():
 
     install_signal_handlers()
 
+    # Hash VOR dem Laden: eine Änderung während des (evtl. langen) Startscans
+    # gälte sonst als schon bekannt und würde nie übernommen.
+    last_cfg_hash, _ = config.get_config_hash()
     cfg = config.load_config()
     config.SOURCE_DIR = cfg["source_dir"]
     config.TARGET_DIR = cfg["target_dir"]
@@ -214,7 +217,6 @@ def run_daemon():
     scan_existing_files(shutdown_requested)
     write_heartbeat()
 
-    last_cfg_hash, _ = config.get_config_hash()
     last_cfg_check = time.monotonic()
     last_retry = time.monotonic()
 

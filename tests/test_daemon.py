@@ -305,3 +305,15 @@ class TestRunDaemon:
         pipeline.source.rmdir()
 
         assert pipeline.wait_for(lambda: pipeline.exit_code == 1)
+
+    def test_config_change_during_initial_scan_is_applied(self, daemon, config, pipeline, monkeypatch):
+        real_scan = daemon.scan_existing_files
+
+        def scan_and_edit(*args):
+            real_scan(*args)
+            pipeline.write_conf(mover="allowed_extensions = .avi")
+
+        monkeypatch.setattr(daemon, "scan_existing_files", scan_and_edit)
+        pipeline.start()
+
+        assert pipeline.wait_for(lambda: config.ALLOWED_EXTENSIONS == {".avi"})
