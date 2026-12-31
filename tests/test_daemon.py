@@ -286,3 +286,22 @@ class TestRunDaemon:
         pipeline.start()
 
         assert pipeline.wait_for(lambda: (pipeline.target / "late.mkv").exists())
+
+    def test_recreated_source_dir_is_watched_again(self, pipeline):
+        """inotify hängt am Verzeichnis, nicht am Pfad - der Dämon war danach blind."""
+        pipeline.start()
+        assert pipeline.wait_for((pipeline.source.parent / "heartbeat").exists)
+        pipeline.source.rename(pipeline.source.parent / "old")
+        pipeline.source.mkdir()
+        time.sleep(1.5)
+        (pipeline.source / "video.mkv").write_bytes(b"x")
+
+        assert pipeline.wait_for((pipeline.target / "video.mkv").exists)
+
+    def test_vanished_source_dir_ends_process(self, pipeline):
+        """Wie beim Start: beenden, damit systemd/Docker neu starten statt still weiterzulaufen."""
+        pipeline.start()
+        assert pipeline.wait_for((pipeline.source.parent / "heartbeat").exists)
+        pipeline.source.rmdir()
+
+        assert pipeline.wait_for(lambda: pipeline.exit_code == 1)

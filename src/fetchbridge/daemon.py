@@ -134,6 +134,34 @@ def _ensure_target_dir_ready():
         sys.exit(1)
 
 
+def _source_dir_id(on_error=None):
+    """Identität des Verzeichnisses hinter source_dir, None wenn es fehlt."""
+    try:
+        st = config.SOURCE_DIR.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:  # z.B. kurzzeitig gestörtes Netzlaufwerk
+        logger.warning(f"source_dir '{config.SOURCE_DIR}' nicht prüfbar: {e}")
+        return on_error
+    return st.st_dev, st.st_ino
+
+
+def _start_watch(inotify_tree):
+    # Watch-Mask auf die tatsächlich relevanten Events beschränkt (abgeschlossene
+    # Schreibvorgänge und Verschiebungen ins Verzeichnis). Ohne diese Einschränkung
+    # abonniert InotifyTree ALLE Event-Typen, inkl. reiner Verzeichnis-Lesezugriffe -
+    # genau solche erzeugt cleanup_empty_dirs() selbst (iterdir()/rmdir() auf dem
+    # überwachten Baum), was sonst unnötige Selbst-Events erzeugen würde.
+    watch_mask = inotify_tree.IN_CLOSE_WRITE | inotify_tree.IN_MOVED_TO
+    try:
+        tree = inotify_tree.InotifyTree(str(config.SOURCE_DIR), mask=watch_mask)
+    except Exception as e:  # noqa: BLE001 - jeder Fehler hier soll fail-fast mit klarer Meldung beenden statt mit kryptischem Traceback
+        logger.critical(f"❌ Konnte InotifyTree für '{config.SOURCE_DIR}' nicht starten: {e}. Beende Prozess.")
+        sys.exit(1)
+    logger.debug(f"InotifyTree Überwachung gestartet auf: {config.SOURCE_DIR}")
+    return tree
+
+
 def run_daemon():
     # Lazy statt Modul-Top-Level-Import: --healthcheck/--version sollen auch
     # funktionieren, wenn inotify nicht verfügbar ist (inotify_tree wirft
@@ -176,18 +204,8 @@ def run_daemon():
     _ensure_source_dir_ready()
     _ensure_target_dir_ready()
 
-    # Watch-Mask auf die tatsächlich relevanten Events beschränkt (abgeschlossene
-    # Schreibvorgänge und Verschiebungen ins Verzeichnis). Ohne diese Einschränkung
-    # abonniert InotifyTree ALLE Event-Typen, inkl. reiner Verzeichnis-Lesezugriffe -
-    # genau solche erzeugt cleanup_empty_dirs() selbst (iterdir()/rmdir() auf dem
-    # überwachten Baum), was sonst unnötige Selbst-Events erzeugen würde.
-    watch_mask = inotify_tree.IN_CLOSE_WRITE | inotify_tree.IN_MOVED_TO
-    try:
-        i = inotify_tree.InotifyTree(str(config.SOURCE_DIR), mask=watch_mask)
-    except Exception as e:  # noqa: BLE001 - inotify-Bibliothek hat keine eng gefasste Exception-Hierarchie; jeder Fehler hier soll fail-fast mit klarer Meldung beenden statt mit kryptischem Traceback
-        logger.critical(f"❌ Konnte InotifyTree für '{config.SOURCE_DIR}' nicht starten: {e}. Beende Prozess.")
-        sys.exit(1)
-    logger.debug(f"InotifyTree Überwachung gestartet auf: {config.SOURCE_DIR}")
+    watched_id = _source_dir_id()
+    i = _start_watch(inotify_tree)
 
     # Scan erst NACH dem Start der Überwachung: der Scan kann bei vielen oder
     # großen Dateien lange dauern, und was währenddessen fertig wurde, bliebe
@@ -214,6 +232,22 @@ def run_daemon():
 
             if (time.monotonic() - last_cfg_check) >= config.CONFIG_CHECK_INTERVAL:
                 last_cfg_check = time.monotonic()
+
+                # inotify hängt am Verzeichnis selbst, nicht am Pfad: nach
+                # Löschen, Umbenennen oder Übermounten von source_dir kämen
+                # nie wieder Events, bei weiterhin "gesundem" Heartbeat.
+                current_id = _source_dir_id(on_error=watched_id)
+                if current_id is None:
+                    logger.critical(f"❌ source_dir '{config.SOURCE_DIR}' ist verschwunden. Beende Prozess.")
+                    sys.exit(1)
+                if current_id != watched_id:
+                    logger.warning(f"source_dir '{config.SOURCE_DIR}' wurde ausgetauscht, starte Überwachung neu.")
+                    watched_id = current_id
+                    i.close()
+                    i = _start_watch(inotify_tree)
+                    scan_existing_files(shutdown_requested)
+                    break
+
                 current_cfg_hash, _ = config.get_config_hash()
                 if current_cfg_hash != last_cfg_hash:
                     last_cfg_hash = current_cfg_hash
