@@ -8,6 +8,7 @@ config._is_dedicated_mount() gebaut, statt denselben Fehler ein drittes Mal
 zu machen.
 """
 
+import io
 import logging
 import logging.handlers
 import os
@@ -119,6 +120,13 @@ def setup_logging(cfg: dict | None = None, app_name: str = config.APP_NAME) -> N
 
     for h in list(root_logger.handlers):
         root_logger.removeHandler(h)
+        h.close()  # sonst bleibt die alte Logdatei bei jedem Neuaufruf offen
+
+    # Dateinamen können Zeichen enthalten, die sich nicht ausgeben lassen
+    # (Latin-1-Umlaute von alten Datenträgern, Emojis ohne UTF-8-Locale).
+    # Statt die ganze Zeile zu verlieren, werden sie als \\xNN geschrieben.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
 
     stdout_formatter = logging.Formatter(fmt="[%(levelname)s] %(message)s")
     file_formatter = logging.Formatter(
@@ -164,12 +172,13 @@ def setup_logging(cfg: dict | None = None, app_name: str = config.APP_NAME) -> N
 
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
+            file_handler: logging.FileHandler
             if self_rotate:
                 file_handler = logging.handlers.RotatingFileHandler(
-                    str(log_path), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
+                    str(log_path), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8", errors="backslashreplace"
                 )
             else:
-                file_handler = logging.FileHandler(str(log_path), encoding="utf-8")
+                file_handler = logging.FileHandler(str(log_path), encoding="utf-8", errors="backslashreplace")
             file_handler.setFormatter(file_formatter)
             root_logger.addHandler(file_handler)
             active_handlers_desc.append(f"Datei ({log_path})")
