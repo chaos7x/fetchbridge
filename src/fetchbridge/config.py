@@ -7,17 +7,21 @@ import logging
 import math
 import os
 from pathlib import Path
+from typing import TypeVar
 
 logger = logging.getLogger(__name__)
 
 APP_NAME = "fetchbridge"
+
+_Number = TypeVar("_Number", int, float)
+
 
 def _env(name: str, default: str) -> str:
     """Umgebungsvariable, leer (z.B. "SOURCE_DIR=" in .env) zählt als nicht gesetzt."""
     return os.getenv(name, "").strip() or default
 
 
-def _number(name: str, raw: str, default: int | float, minimum: int) -> int | float:
+def _number(name: str, raw: str, default: _Number, minimum: int) -> _Number:
     """
     Liest eine Zahl im Typ von default. Ein ungültiger Wert ergibt eine
     Warnung und den Default statt eines Absturzes - beim Neuladen der Config

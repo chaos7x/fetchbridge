@@ -10,7 +10,13 @@ from pathlib import Path
 from fetchbridge import config
 from fetchbridge.healthcheck import write_heartbeat, write_heartbeat_if_due
 from fetchbridge.logging_setup import setup_logging
-from fetchbridge.mover import RETRY_INTERVAL_SEC, process_file, process_found_file, retry_pending, scan_existing_files
+from fetchbridge.mover import (
+    RETRY_INTERVAL_SEC,
+    process_file,
+    process_found_file,
+    retry_pending,
+    scan_existing_files,
+)
 
 logger = logging.getLogger(__name__)
 
