@@ -86,6 +86,10 @@ def _copy_file(src: Path, dst: Path):
         after = src.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise OSError(errno.EBUSY, "Quelldatei wurde während des Kopierens geändert", str(src))
+        # Der Name kann während einer langen Kopie von anderer Seite belegt worden sein.
+        if dst.exists():
+            dst = _free_target_path(src.name)
+            logger.info(f"Zielname inzwischen belegt, nutze stattdessen: {dst.name}")
         os.replace(tmp, dst)
     except BaseException:
         with contextlib.suppress(OSError):

@@ -364,3 +364,23 @@ class TestProcessFileNeverCrashesDaemon:
 
         assert video.exists()
         assert "Permission denied" in caplog.text
+
+
+class TestTargetNameTakenDuringCopy:
+    def test_foreign_file_is_not_overwritten(self, mover, config, tmp_path, monkeypatch):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"ours")
+        _cross_device(mover, monkeypatch)
+        real_copystat = mover.shutil.copystat
+
+        def other_writer(*args, **kwargs):
+            (target_dir / "video.mkv").write_bytes(b"theirs")
+            return real_copystat(*args, **kwargs)
+
+        monkeypatch.setattr(mover.shutil, "copystat", other_writer)
+
+        mover.process_file(video)
+
+        assert (target_dir / "video.mkv").read_bytes() == b"theirs"
+        assert (target_dir / "video_1.mkv").read_bytes() == b"ours"
