@@ -46,3 +46,12 @@ def daemon():
 def logging_setup():
     from fetchbridge import logging_setup
     return logging_setup
+
+
+@pytest.fixture(autouse=True)
+def reset_mover_state():
+    """mover merkt sich Dateien modulweit - zwischen Tests zurücksetzen."""
+    from fetchbridge import mover
+    yield
+    for name in ("_copied", "_pending"):
+        getattr(mover, name, set()).clear()

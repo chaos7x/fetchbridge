@@ -7,7 +7,9 @@ getestet - hier wird es nur noch als Kollaborator gemockt, nicht erneut
 in seiner eigenen Logik geprüft.
 """
 
+import io
 import logging
+import os
 
 import pytest
 
@@ -199,3 +201,30 @@ class TestSetupLoggingFileTrigger:
         logging_setup.setup_logging(cfg={})
 
         assert len(logging.getLogger().handlers) == 1
+
+
+class TestUnprintableFileNames:
+    def test_latin1_file_name_is_logged(self, logging_setup, config, monkeypatch, tmp_path, clean_root_logger):
+        """Name mit Latin-1-Umlaut: die Logzeile ging verloren, stattdessen ein Traceback."""
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        monkeypatch.setattr(logging_setup.sys, "stdout", stdout)
+        monkeypatch.setattr(config, "_is_dedicated_mount", lambda p: False)
+        monkeypatch.setattr(logging_setup, "_is_syslog_daemon_running", lambda: False)
+        log_file = tmp_path / "app.log"
+        logging_setup.setup_logging(cfg={"log_file": str(log_file)})
+
+        logging.getLogger("test").warning("Verschiebe %s", os.fsdecode(b"\xfcber.mkv"))
+
+        stdout.flush()
+        assert "ber.mkv" in stdout.buffer.getvalue().decode()
+        assert "ber.mkv" in log_file.read_text(encoding="utf-8")
+
+    def test_previous_log_file_is_closed(self, logging_setup, config, monkeypatch, tmp_path, clean_root_logger):
+        monkeypatch.setattr(config, "_is_dedicated_mount", lambda p: False)
+        monkeypatch.setattr(logging_setup, "_is_syslog_daemon_running", lambda: False)
+        logging_setup.setup_logging(cfg={"log_file": str(tmp_path / "old.log")})
+        old_stream = logging.getLogger().handlers[1].stream
+
+        logging_setup.setup_logging(cfg={"log_file": str(tmp_path / "new.log")})
+
+        assert old_stream.closed
