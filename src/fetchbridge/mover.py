@@ -40,7 +40,11 @@ def is_file_stable(filepath: Path) -> bool:
     Mounts, bei denen inotify-Events verzögert/unzuverlässig ankommen.
     """
     last_size = -1
-    for check_num in range(config.STABILITY_MAX_CHECKS):
+    # +1: für N Vergleiche braucht es N+1 Messungen. Mit nur N Messungen kam
+    # stability_max_checks=1 nie zu einem Vergleich - es wurde nie verschoben.
+    for check_num in range(config.STABILITY_MAX_CHECKS + 1):
+        if check_num:
+            time.sleep(config.STABILITY_CHECK_INTERVAL)
         try:
             current_size = filepath.stat().st_size
         except OSError as e:
@@ -53,11 +57,10 @@ def is_file_stable(filepath: Path) -> bool:
         if last_size != -1:
             logger.info(
                 f"Datei wächst noch ({current_size / (1024 * 1024):.1f} MB): {filepath.name} "
-                f"- warte... ({check_num + 1}/{config.STABILITY_MAX_CHECKS})"
+                f"- warte... ({check_num}/{config.STABILITY_MAX_CHECKS})"
             )
 
         last_size = current_size
-        time.sleep(config.STABILITY_CHECK_INTERVAL)
 
     logger.warning(
         f"Datei wird nach {config.STABILITY_MAX_CHECKS * config.STABILITY_CHECK_INTERVAL:.0f}s "

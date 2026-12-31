@@ -384,3 +384,13 @@ class TestTargetNameTakenDuringCopy:
 
         assert (target_dir / "video.mkv").read_bytes() == b"theirs"
         assert (target_dir / "video_1.mkv").read_bytes() == b"ours"
+
+
+class TestStabilitySingleCheck:
+    def test_one_check_is_enough_for_a_finished_file(self, mover, config, tmp_path, monkeypatch):
+        video = tmp_path / "video.mkv"
+        video.write_bytes(b"x")
+        monkeypatch.setattr(config, "STABILITY_CHECK_INTERVAL", 0)
+        monkeypatch.setattr(config, "STABILITY_MAX_CHECKS", 1)
+
+        assert mover.is_file_stable(video) is True
