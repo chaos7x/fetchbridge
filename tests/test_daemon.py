@@ -317,3 +317,42 @@ class TestRunDaemon:
         pipeline.start()
 
         assert pipeline.wait_for(lambda: config.ALLOWED_EXTENSIONS == {".avi"})
+
+    def test_unusable_new_target_dir_keeps_daemon_and_old_target(self, pipeline):
+        """Tippfehler in target_dir: vorher Absturz beim Neuladen."""
+        pipeline.start()
+        assert pipeline.wait_for((pipeline.source.parent / "heartbeat").exists)
+        blocker = pipeline.source.parent / "file"
+        blocker.write_bytes(b"")
+        text = pipeline.conf.read_text().replace(str(pipeline.target), str(blocker / "sub"))
+        pipeline.conf.write_text(text)
+        time.sleep(2.5)
+        (pipeline.source / "video.mkv").write_bytes(b"x")
+
+        assert pipeline.wait_for((pipeline.target / "video.mkv").exists)
+
+
+@pytest.fixture
+def active_cfg(config, monkeypatch, tmp_path):
+    """Geladene Ausgangskonfiguration für _reload_config()."""
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "fetchbridge.conf")
+    monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "conf.d")
+    monkeypatch.setattr(config, "_running_in_container", lambda: False)
+    config.CONFIG_FILE.write_text(f"[general]\ntarget_dir = {tmp_path / 'custom'}\n")
+    cfg = config.load_config()
+    for key in ("source_dir", "target_dir", "allowed_extensions", "temp_extensions", "cleanup_empty_dirs",
+                "stability_check_interval", "stability_max_checks"):
+        monkeypatch.setattr(config, key.upper(), cfg[key])
+    return cfg
+
+
+class TestReloadConfig:
+    def test_new_target_without_volume_is_rejected_in_container(self, daemon, config, active_cfg, tmp_path, monkeypatch):
+        """Beim Start wird das geprüft, beim Neuladen nicht: Dateien im flüchtigen Container-Layer."""
+        monkeypatch.setattr(config, "_running_in_container", lambda: True)
+        monkeypatch.setattr(config, "_is_dedicated_mount", lambda p: False)
+        config.CONFIG_FILE.write_text(f"[general]\ntarget_dir = {tmp_path / 'other'}\n")
+
+        daemon._reload_config(active_cfg)
+
+        assert config.TARGET_DIR == tmp_path / "custom"

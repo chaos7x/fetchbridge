@@ -134,6 +134,49 @@ def _ensure_target_dir_ready():
         sys.exit(1)
 
 
+def _target_dir_usable(target_dir: Path) -> bool:
+    """Wie _ensure_target_dir_ready(), aber ohne den laufenden Dämon zu beenden."""
+    try:
+        _mkdir_group_writable(target_dir)
+    except OSError as e:
+        logger.error(f"Neues target_dir '{target_dir}' konnte nicht angelegt werden: {e}.")
+        return False
+    if config._running_in_container() and not config._is_dedicated_mount(target_dir):
+        logger.error(f"Neues target_dir '{target_dir}' ist kein gemountetes Docker-Volume.")
+        return False
+    return True
+
+
+def _reload_config(active: dict) -> dict:
+    """
+    Lädt die geänderte Konfiguration und übernimmt sie, soweit sie brauchbar
+    ist. Gibt die danach geltende Konfiguration zurück.
+    """
+    cfg = config.load_config()
+
+    if cfg["source_dir"] != config.SOURCE_DIR:
+        logger.warning(
+            f"source_dir geändert ({config.SOURCE_DIR} -> {cfg['source_dir']}), "
+            "dies erfordert einen Neustart des Fetchbridge-Prozesses, da "
+            "InotifyTree fest an den Startpfad gebunden ist. "
+            "Änderung wird ignoriert, bis der Prozess neu gestartet wird."
+        )
+        return active
+
+    if cfg["target_dir"] != config.TARGET_DIR and not _target_dir_usable(cfg["target_dir"]):
+        logger.error(f"Behalte bisheriges target_dir '{config.TARGET_DIR}'.")
+        cfg["target_dir"] = config.TARGET_DIR
+
+    config.TARGET_DIR = cfg["target_dir"]
+    config.ALLOWED_EXTENSIONS = cfg["allowed_extensions"]
+    config.TEMP_EXTENSIONS = cfg["temp_extensions"]
+    config.CLEANUP_EMPTY_DIRS = cfg["cleanup_empty_dirs"]
+    config.STABILITY_CHECK_INTERVAL = cfg["stability_check_interval"]
+    config.STABILITY_MAX_CHECKS = cfg["stability_max_checks"]
+    logging.getLogger().setLevel(cfg["log_level"])
+    return cfg
+
+
 def _source_dir_id(on_error=None):
     """Identität des Verzeichnisses hinter source_dir, None wenn es fehlt."""
     try:
@@ -254,23 +297,7 @@ def run_daemon():
                 if current_cfg_hash != last_cfg_hash:
                     last_cfg_hash = current_cfg_hash
                     logger.info("🔄 Config-Änderung erkannt, lade neu...")
-                    cfg = config.load_config()
-                    if cfg["source_dir"] != config.SOURCE_DIR:
-                        logger.warning(
-                            f"source_dir geändert ({config.SOURCE_DIR} -> {cfg['source_dir']}), "
-                            "dies erfordert einen Neustart des Fetchbridge-Prozesses, da "
-                            "InotifyTree fest an den Startpfad gebunden ist. "
-                            "Änderung wird ignoriert, bis der Prozess neu gestartet wird."
-                        )
-                    else:
-                        config.TARGET_DIR = cfg["target_dir"]
-                        config.ALLOWED_EXTENSIONS = cfg["allowed_extensions"]
-                        config.TEMP_EXTENSIONS = cfg["temp_extensions"]
-                        config.CLEANUP_EMPTY_DIRS = cfg["cleanup_empty_dirs"]
-                        config.STABILITY_CHECK_INTERVAL = cfg["stability_check_interval"]
-                        config.STABILITY_MAX_CHECKS = cfg["stability_max_checks"]
-                        logging.getLogger().setLevel(cfg["log_level"])
-                        _mkdir_group_writable(config.TARGET_DIR)
+                    cfg = _reload_config(cfg)
 
             if (time.monotonic() - last_retry) >= RETRY_INTERVAL_SEC:
                 retry_pending(shutdown_requested)
