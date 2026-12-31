@@ -13,10 +13,14 @@ filename) bzw. None bei Leerlauf und endet nach timeout_s Sekunden ohne Event.
 """
 import ctypes
 import ctypes.util
+import errno
+import logging
 import os
 import select
 import struct
 import time
+
+logger = logging.getLogger(__name__)
 
 IN_MODIFY = 0x00000002
 IN_CLOSE_WRITE = 0x00000008
@@ -70,14 +74,22 @@ class InotifyTree:
         self._wd_to_path = {}
         self._poll = select.poll()
         self._poll.register(self._fd, select.POLLIN)
-        self._add_tree(os.fsdecode(path))
+        self._root = os.fsdecode(path)
+        self._add_tree(self._root)
 
     def _add_watch(self, path):
         try:
             wd = _check(_libc.inotify_add_watch(
                 self._fd, os.fsencode(path), self._mask | _TREE_MASK | IN_ONLYDIR))
-        except OSError:
-            return  # Verzeichnis inzwischen weg / keine Rechte - wie InotifyTree überspringen
+        except OSError as e:
+            # Ohne Watch auf der Wurzel wäre der Dämon blind, ohne es zu merken.
+            if path == self._root:
+                raise
+            # Inzwischen wieder weg ist normal, alles andere (keine Rechte,
+            # fs.inotify.max_user_watches erreicht) heißt: Events fehlen.
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                logger.warning(f"Unterverzeichnis kann nicht überwacht werden: {path}: {e}")
+            return
         self._wd_to_path[wd] = path
 
     def _add_tree(self, root):
@@ -92,7 +104,7 @@ class InotifyTree:
         while offset < len(buf):
             wd, mask, _cookie, length = _EVENT_HDR.unpack_from(buf, offset)
             offset += _EVENT_HDR.size
-            name = buf[offset:offset + length].rstrip(b"\0").decode("utf-8", "surrogateescape")
+            name = os.fsdecode(buf[offset:offset + length].rstrip(b"\0"))
             offset += length
             yield wd, mask, name
 
@@ -106,6 +118,13 @@ class InotifyTree:
                     yield None
                 continue
             for wd, mask, name in self._read_events():
+                if mask & IN_Q_OVERFLOW:
+                    # Kernel hat Events verworfen (auch evtl. neue Ordner):
+                    # Watches auffrischen, der Empfänger muss neu scannen.
+                    self._add_tree(self._root)
+                    last_event = time.monotonic()
+                    yield (None, ["IN_Q_OVERFLOW"], self._root, "")
+                    continue
                 path = self._wd_to_path.get(wd)
                 if mask & IN_IGNORED:
                     self._wd_to_path.pop(wd, None)
@@ -114,6 +133,15 @@ class InotifyTree:
                     continue
                 if mask & IN_ISDIR and mask & (IN_CREATE | IN_MOVED_TO):
                     self._add_tree(os.path.join(path, name))
+                    # Was schon im Verzeichnis lag, bevor der Watch stand, hat
+                    # nie ein eigenes Event ausgelöst - daher hier nachmelden.
+                    # Bei IN_CREATE ist offen, ob der Schreiber fertig ist:
+                    # der Empfänger muss das selbst prüfen.
+                    kind = "IN_MOVED_TO" if mask & IN_MOVED_TO else "IN_CREATE"
+                    for dirpath, _, filenames in os.walk(os.path.join(path, name)):
+                        for filename in filenames:
+                            last_event = time.monotonic()
+                            yield (None, [kind], dirpath, filename)
                 if not mask & self._mask:
                     continue
                 last_event = time.monotonic()
