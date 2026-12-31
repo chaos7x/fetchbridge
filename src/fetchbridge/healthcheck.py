@@ -7,6 +7,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from fetchbridge import config
+
 logger = logging.getLogger(__name__)
 
 
@@ -30,8 +32,8 @@ def _default_health_dir() -> str:
 # Der Daemon aktualisiert den Zeitstempel dieser Datei regelmäßig; der
 # Healthcheck-Subcommand (--healthcheck) prüft nur, ob sie "frisch" genug
 # ist. Erkennt sowohl tote als auch hängende (deadlocked) Prozesse.
-HEARTBEAT_FILE = Path(os.getenv("HEARTBEAT_FILE", str(Path(_default_health_dir()) / "fetchbridge.heartbeat")))
-HEARTBEAT_MAX_AGE = int(os.getenv("HEARTBEAT_MAX_AGE", "60"))
+HEARTBEAT_FILE = Path(config._env("HEARTBEAT_FILE", str(Path(_default_health_dir()) / "fetchbridge.heartbeat")))
+HEARTBEAT_MAX_AGE = config._number("HEARTBEAT_MAX_AGE", config._env("HEARTBEAT_MAX_AGE", "60"), 60, 1)
 
 
 def write_heartbeat():

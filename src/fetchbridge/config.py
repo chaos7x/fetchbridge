@@ -4,12 +4,34 @@ import configparser
 import contextlib
 import hashlib
 import logging
+import math
 import os
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 APP_NAME = "fetchbridge"
+
+def _env(name: str, default: str) -> str:
+    """Umgebungsvariable, leer (z.B. "SOURCE_DIR=" in .env) zählt als nicht gesetzt."""
+    return os.getenv(name, "").strip() or default
+
+
+def _number(name: str, raw: str, default: int | float, minimum: int) -> int | float:
+    """
+    Liest eine Zahl im Typ von default. Ein ungültiger Wert ergibt eine
+    Warnung und den Default statt eines Absturzes - beim Neuladen der Config
+    beendete ein Tippfehler sonst den laufenden Dämon. Dezimalkomma ist erlaubt.
+    """
+    try:
+        value = type(default)(raw.strip().replace(",", "."))
+        if math.isfinite(value) and value >= minimum:
+            return value
+    except ValueError:
+        pass
+    logger.warning(f"Ungültiger Wert für {name}: '{raw}' (Zahl ab {minimum} erwartet), nutze {default}")
+    return default
+
 
 CONFIG_FILE = Path(os.getenv("CONFIG_FILE", "/etc/fetchbridge/fetchbridge.conf"))
 CONF_D_DIR = Path(os.getenv("CONF_D_DIR", "/etc/fetchbridge/conf.d"))
@@ -23,10 +45,10 @@ CLEANUP_EMPTY_DIRS = False
 # Verhalten) - process_file() vergleicht die Dateigröße STABILITY_MAX_CHECKS
 # mal im Abstand von STABILITY_CHECK_INTERVAL Sekunden, bevor verschoben/
 # kopiert wird.
-STABILITY_CHECK_INTERVAL = float(os.getenv("STABILITY_CHECK_INTERVAL", "2"))
-STABILITY_MAX_CHECKS = int(os.getenv("STABILITY_MAX_CHECKS", "10"))
+STABILITY_CHECK_INTERVAL = _number("STABILITY_CHECK_INTERVAL", _env("STABILITY_CHECK_INTERVAL", "2"), 2.0, 0)
+STABILITY_MAX_CHECKS = _number("STABILITY_MAX_CHECKS", _env("STABILITY_MAX_CHECKS", "10"), 10, 1)
 
-CONFIG_CHECK_INTERVAL = int(os.getenv("CONFIG_CHECK_INTERVAL", "15"))
+CONFIG_CHECK_INTERVAL = _number("CONFIG_CHECK_INTERVAL", _env("CONFIG_CHECK_INTERVAL", "15"), 15, 1)
 
 
 def _is_dedicated_mount(path: Path) -> bool:
@@ -133,11 +155,6 @@ def _get(config_obj, section, option, fallback):
     return fallback if value is None or not value.strip() else value
 
 
-def _env(name: str, default: str) -> str:
-    """Umgebungsvariable, leer (z.B. "SOURCE_DIR=" in .env) zählt als nicht gesetzt."""
-    return os.getenv(name, "").strip() or default
-
-
 def load_config():
     config = configparser.ConfigParser(
         interpolation=None,
@@ -206,7 +223,10 @@ def load_config():
     # LOG_LEVEL direkt - das hat immer Vorrang vor DEBUG.
     debug_enabled = os.getenv("DEBUG", "").strip().lower() in ("true", "yes", "1")
     default_log_level = "DEBUG" if debug_enabled else "INFO"
-    log_level = _get(config, "general", "log_level", _env("LOG_LEVEL", default_log_level)).upper()
+    log_level = _get(config, "general", "log_level", _env("LOG_LEVEL", default_log_level)).strip().upper()
+    if log_level not in logging.getLevelNamesMapping():
+        logger.warning(f"Unbekanntes log_level '{log_level}', nutze {default_log_level}")
+        log_level = default_log_level
     log_file = _get(config, "general", "log_file", os.getenv("LOG_FILE", "")).strip()
 
     cleanup_raw = _get(
@@ -215,14 +235,14 @@ def load_config():
     )
     cleanup_empty_dirs_enabled = cleanup_raw.strip().lower() in ("1", "true", "yes")
 
-    stability_check_interval = float(_get(
+    stability_check_interval = _number("stability_check_interval", _get(
         config, "mover", "stability_check_interval",
         _env("STABILITY_CHECK_INTERVAL", "2")
-    ))
-    stability_max_checks = int(_get(
+    ), 2.0, 0)
+    stability_max_checks = _number("stability_max_checks", _get(
         config, "mover", "stability_max_checks",
         _env("STABILITY_MAX_CHECKS", "10")
-    ))
+    ), 10, 1)
 
     return {
         "source_dir": source_dir,
