@@ -409,6 +409,18 @@ class TestTargetInsideSource:
 
         assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]
 
+    def test_source_inside_target_still_works(self, mover, config, tmp_path, monkeypatch):
+        """Der umgekehrte Fall ist unproblematisch und muss weiter verschieben."""
+        target_dir = tmp_path / "media"
+        source_dir = target_dir / "recordings"
+        source_dir.mkdir(parents=True)
+        _patch_config(config, monkeypatch, source_dir, target_dir)
+        (source_dir / "video.mkv").write_bytes(b"x")
+
+        mover.process_file(source_dir / "video.mkv")
+
+        assert (target_dir / "video.mkv").exists()
+
 
 class TestScanExistingFiles:
     def test_scan_survives_cleanup_of_emptied_dirs(self, mover, config, tmp_path, monkeypatch):

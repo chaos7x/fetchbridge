@@ -214,7 +214,9 @@ def _process_file(filepath: Path):
     # Liegt target_dir innerhalb von source_dir, melden sich die eben
     # verschobenen Dateien selbst wieder als neu und würden endlos umbenannt
     # (video_1.mkv, video_1_1.mkv, ...).
-    if Path(os.path.realpath(filepath)).is_relative_to(os.path.realpath(config.TARGET_DIR)):
+    target_real = Path(os.path.realpath(config.TARGET_DIR))
+    if target_real.is_relative_to(os.path.realpath(config.SOURCE_DIR)) \
+            and Path(os.path.realpath(filepath)).is_relative_to(target_real):
         logger.debug(f"Ignoriere Datei im Zielverzeichnis: {filepath}")
         return
 
