@@ -38,6 +38,8 @@ HEARTBEAT_MAX_AGE = config._number("HEARTBEAT_MAX_AGE", config._env("HEARTBEAT_M
 
 def write_heartbeat():
     """Schreibt den aktuellen Zeitstempel in die Heartbeat-Datei."""
+    global _last_written
+    _last_written = time.monotonic()
     try:
         # O_NOFOLLOW: liegt die Datei im gemeinsamen /tmp (Fallback ohne
         # /var/run/fetchbridge, siehe _default_health_dir()), folgt der
@@ -47,6 +49,19 @@ def write_heartbeat():
             f.write(str(time.time()))
     except OSError as e:
         logger.warning(f"Konnte Heartbeat-Datei nicht schreiben ({HEARTBEAT_FILE}): {e}")
+
+
+_last_written = float("-inf")
+
+
+def write_heartbeat_if_due(interval: float = 5):
+    """
+    Heartbeat während langer Arbeit (großes Video kopieren, Startscan), höchstens
+    alle interval Sekunden. Nur aus echtem Fortschritt heraus aufrufen, damit
+    ein hängender Prozess weiterhin auffällt.
+    """
+    if time.monotonic() - _last_written >= interval:
+        write_heartbeat()
 
 
 def check_healthcheck() -> int:

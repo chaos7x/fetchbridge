@@ -82,3 +82,16 @@ def test_impossible_heartbeat_is_unhealthy(healthcheck, tmp_path, monkeypatch, c
     monkeypatch.setattr(healthcheck, "HEARTBEAT_FILE", heartbeat_file)
 
     assert healthcheck.check_healthcheck() == 1
+
+
+def test_heartbeat_if_due_is_throttled(healthcheck, tmp_path, monkeypatch):
+    heartbeat_file = tmp_path / "fetchbridge.heartbeat"
+    monkeypatch.setattr(healthcheck, "HEARTBEAT_FILE", heartbeat_file)
+    healthcheck.write_heartbeat()
+    heartbeat_file.unlink()
+
+    healthcheck.write_heartbeat_if_due(interval=3600)
+    assert not heartbeat_file.exists()
+
+    healthcheck.write_heartbeat_if_due(interval=0)
+    assert heartbeat_file.exists()

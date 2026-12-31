@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fetchbridge import config
+from fetchbridge.healthcheck import write_heartbeat_if_due
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ _copied: set[tuple] = set()
 # sie bis zum nächsten Neustart liegen, weil kein weiteres Event mehr kommt.
 _pending: set[Path] = set()
 
+COPY_CHUNK_BYTES = 8 * 1024 * 1024
 RETRY_INTERVAL_SEC = 60
 # Dateien ohne abschließendes Event (Startscan, neuer Unterordner) gelten erst
 # als fertig, wenn sie so lange unverändert sind: ein Kopiervorgang kann länger
@@ -59,6 +61,7 @@ def is_file_stable(filepath: Path) -> bool:
     for check_num in range(config.STABILITY_MAX_CHECKS + 1):
         if check_num:
             time.sleep(config.STABILITY_CHECK_INTERVAL)
+            write_heartbeat_if_due()
         try:
             current_size = filepath.stat().st_size
         except OSError as e:
@@ -101,7 +104,13 @@ def _copy_file(src: Path, dst: Path):
         # auf der womöglich gerade noch eine Aufnahme läuft.
         if shutil.disk_usage(dst.parent).free < before.st_size:
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(dst.parent))
-        shutil.copy2(src, tmp)
+        # Stückweise statt shutil.copy2(), damit der Heartbeat bei großen
+        # Videos nicht veraltet und der Healthcheck fälschlich anschlägt.
+        with open(src, "rb") as fsrc, open(tmp, "xb") as fdst:
+            while chunk := fsrc.read(COPY_CHUNK_BYTES):
+                fdst.write(chunk)
+                write_heartbeat_if_due()
+        shutil.copystat(src, tmp)
         # Wurde während des Kopierens weitergeschrieben, fehlt der Kopie das
         # Ende - und _move_file() würde danach das vollständige Original löschen.
         after = src.stat()
@@ -308,6 +317,7 @@ def scan_existing_files(should_stop: Callable[[], bool] = lambda: False):
             if should_stop():
                 logger.info("Scan abgebrochen (Beenden angefordert).")
                 return
+            write_heartbeat_if_due()
             filepath = Path(dirpath) / filename
             if filepath.suffix.lower() in config.ALLOWED_EXTENSIONS:
                 found_count += 1

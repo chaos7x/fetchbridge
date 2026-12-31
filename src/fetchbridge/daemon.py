@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from fetchbridge import config
-from fetchbridge.healthcheck import write_heartbeat
+from fetchbridge.healthcheck import write_heartbeat, write_heartbeat_if_due
 from fetchbridge.logging_setup import setup_logging
 from fetchbridge.mover import RETRY_INTERVAL_SEC, process_file, process_found_file, retry_pending, scan_existing_files
 
@@ -284,6 +284,10 @@ def run_daemon():
             if shutdown_requested():
                 logger.info("Dämon-Modus beendet (Signal empfangen).")
                 return
+
+            # Nicht erst am Ende des Idle-Zyklus: der dauert CONFIG_CHECK_INTERVAL
+            # Sekunden und kann damit länger sein als HEARTBEAT_MAX_AGE.
+            write_heartbeat_if_due()
 
             if (time.monotonic() - last_cfg_check) >= config.CONFIG_CHECK_INTERVAL:
                 last_cfg_check = time.monotonic()

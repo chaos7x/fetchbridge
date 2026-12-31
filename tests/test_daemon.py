@@ -331,6 +331,16 @@ class TestRunDaemon:
 
         assert pipeline.wait_for((pipeline.target / "video.mkv").exists)
 
+    def test_heartbeat_is_written_within_a_long_idle_cycle(self, config, pipeline, monkeypatch):
+        """CONFIG_CHECK_INTERVAL über HEARTBEAT_MAX_AGE: Healthcheck dauerhaft rot."""
+        monkeypatch.setattr(config, "CONFIG_CHECK_INTERVAL", 300)
+        heartbeat = pipeline.source.parent / "heartbeat"
+        pipeline.start()
+        assert pipeline.wait_for(heartbeat.exists)
+        heartbeat.unlink()
+
+        assert pipeline.wait_for(heartbeat.exists, timeout=8)
+
 
 @pytest.fixture
 def active_cfg(config, monkeypatch, tmp_path):

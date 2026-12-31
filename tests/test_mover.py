@@ -233,12 +233,11 @@ class TestCopyIsAtomic:
     """yt-upload darf in TARGET_DIR nie eine halbe Kopie unter dem echten Namen sehen."""
 
     def _failing_write(self, mover, monkeypatch):
-        """Platte läuft nach der Hälfte voll, egal welcher Kopierweg benutzt wird."""
-        def partial_copy(_src, dst, **_kwargs):
-            Path(dst).write_bytes(b"half")
+        """Schreibfehler, nachdem schon Daten im Ziel liegen."""
+        def disk_full(*_args, **_kwargs):
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        monkeypatch.setattr(mover.shutil, "copy2", partial_copy)
+        monkeypatch.setattr(mover.shutil, "copystat", disk_full)
 
     def test_full_disk_leaves_no_partial_file_and_keeps_source(self, mover, config, tmp_path, monkeypatch):
         source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
@@ -531,10 +530,27 @@ class TestRetryPending:
         video.write_bytes(b"x")
         _cross_device(mover, monkeypatch)
         monkeypatch.setattr(mover.shutil, "disk_usage", lambda p: mover.shutil._ntuple_diskusage(10, 10, 0))
-        monkeypatch.setattr(mover.shutil, "copy2", lambda *a, **k: pytest.fail("darf nicht kopieren"))
+        monkeypatch.setattr(mover.shutil, "copystat", lambda *a, **k: pytest.fail("darf nicht kopieren"))
 
         mover.process_file(video)
 
         assert video.exists()
         assert list(target_dir.iterdir()) == []
         assert "No space left" in caplog.text
+
+
+def test_heartbeat_stays_fresh_during_long_copy(mover, config, healthcheck, tmp_path, monkeypatch):
+    """Kopieren dauert bei großen Videos Minuten, der Healthcheck schlug nach 60 s an."""
+    source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+    video = source_dir / "video.mkv"
+    video.write_bytes(b"0123456789")
+    monkeypatch.setattr(mover, "is_writable", lambda p: False)
+    monkeypatch.setattr(mover, "COPY_CHUNK_BYTES", 1, raising=False)
+    heartbeat_file = tmp_path / "heartbeat"
+    monkeypatch.setattr(healthcheck, "HEARTBEAT_FILE", heartbeat_file)
+    monkeypatch.setattr(healthcheck, "_last_written", float("-inf"), raising=False)
+
+    mover.process_file(video)
+
+    assert (target_dir / "video.mkv").read_bytes() == b"0123456789"
+    assert heartbeat_file.exists()
