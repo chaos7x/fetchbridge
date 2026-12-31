@@ -4,7 +4,11 @@ _is_dedicated_mount, _running_in_container und _get (config.py).
 """
 
 import configparser
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 
 def _write_main_config(tmp_path, content):
@@ -371,3 +375,37 @@ class TestLoadConfig:
         assert cfg["source_dir"] == Path("/from-main")
         assert cfg["target_dir"] != Path("/secret-target")
         assert "secret.conf" in caplog.text
+
+
+@pytest.fixture
+def load(config, tmp_path, monkeypatch):
+    """Lädt eine Config mit dem angegebenen Inhalt, ohne störende Umgebungsvariablen."""
+    for name in ("SOURCE_DIR", "TARGET_DIR", "LOG_LEVEL", "DEBUG", "STABILITY_CHECK_INTERVAL", "STABILITY_MAX_CHECKS"):
+        monkeypatch.delenv(name, raising=False)
+
+    def _load(content):
+        monkeypatch.setattr(config, "CONFIG_FILE", _write_main_config(tmp_path, content))
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "conf.d")
+        return config.load_config()
+
+    return _load
+
+
+class TestEmptyValues:
+    def test_empty_dirs_in_config_use_defaults(self, config, load):
+        """Path("") wäre das aktuelle Verzeichnis, unter systemd "/"."""
+        cfg = load("[general]\nsource_dir =\ntarget_dir =\nlog_level =\n[mover]\nstability_max_checks =\n")
+
+        assert cfg["source_dir"] == config.SOURCE_DIR
+        assert cfg["target_dir"] == config.TARGET_DIR
+        assert cfg["log_level"] == "INFO"
+        assert cfg["stability_max_checks"] == 10
+
+    def test_empty_env_vars_use_defaults(self, config, load, monkeypatch):
+        monkeypatch.setenv("SOURCE_DIR", "")
+        monkeypatch.setenv("TARGET_DIR", " ")
+
+        cfg = load("[general]\n")
+
+        assert cfg["source_dir"] == config.SOURCE_DIR
+        assert cfg["target_dir"] == config.TARGET_DIR

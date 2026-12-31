@@ -125,9 +125,17 @@ def _get(config_obj, section, option, fallback):
     würde das bei jedem nachgelagerten .strip()/.upper()/int()/float()/
     Path() mit einem AttributeError/TypeError crashen (siehe der in
     tw-recorder gefixte, identische Bug in dessen [channels]-Sektion).
+    Ein leerer Wert ("source_dir =") gilt ebenfalls als nicht gesetzt:
+    Path("") ist das aktuelle Verzeichnis, unter systemd also "/" - der Dämon
+    hätte Videos aus dem ganzen Dateisystem eingesammelt.
     """
     value = config_obj.get(section, option, fallback=fallback)
-    return fallback if value is None else value
+    return fallback if value is None or not value.strip() else value
+
+
+def _env(name: str, default: str) -> str:
+    """Umgebungsvariable, leer (z.B. "SOURCE_DIR=" in .env) zählt als nicht gesetzt."""
+    return os.getenv(name, "").strip() or default
 
 
 def load_config():
@@ -169,12 +177,12 @@ def load_config():
             logger.warning(f"Fehler beim Lesen von {f}: {e}")
             unreadable_files.append(str(f))
 
-    source_dir = Path(_get(config, "general", "source_dir", os.getenv("SOURCE_DIR", str(SOURCE_DIR))))
-    target_dir = Path(_get(config, "general", "target_dir", os.getenv("TARGET_DIR", str(TARGET_DIR))))
+    source_dir = Path(_get(config, "general", "source_dir", _env("SOURCE_DIR", str(SOURCE_DIR))))
+    target_dir = Path(_get(config, "general", "target_dir", _env("TARGET_DIR", str(TARGET_DIR))))
 
     allowed_raw = _get(
         config, "mover", "allowed_extensions",
-        os.getenv("ALLOWED_EXTENSIONS", ".mkv,.mp4,.mov,.webm")
+        _env("ALLOWED_EXTENSIONS", ".mkv,.mp4,.mov,.webm")
     )
     allowed_extensions = {
         e.strip().lower() if e.strip().startswith(".") else f".{e.strip().lower()}"
@@ -183,7 +191,7 @@ def load_config():
 
     temp_raw = _get(
         config, "mover", "temp_extensions",
-        os.getenv("TEMP_EXTENSIONS", ".part,.ytdl,.tmp,.temp")
+        _env("TEMP_EXTENSIONS", ".part,.ytdl,.tmp,.temp")
     )
     temp_extensions = {
         e.strip().lower() if e.strip().startswith(".") else f".{e.strip().lower()}"
@@ -198,22 +206,22 @@ def load_config():
     # LOG_LEVEL direkt - das hat immer Vorrang vor DEBUG.
     debug_enabled = os.getenv("DEBUG", "").strip().lower() in ("true", "yes", "1")
     default_log_level = "DEBUG" if debug_enabled else "INFO"
-    log_level = _get(config, "general", "log_level", os.getenv("LOG_LEVEL", default_log_level)).upper()
+    log_level = _get(config, "general", "log_level", _env("LOG_LEVEL", default_log_level)).upper()
     log_file = _get(config, "general", "log_file", os.getenv("LOG_FILE", "")).strip()
 
     cleanup_raw = _get(
         config, "mover", "cleanup_empty_dirs",
-        os.getenv("CLEANUP_EMPTY_DIRS", "false")
+        _env("CLEANUP_EMPTY_DIRS", "false")
     )
     cleanup_empty_dirs_enabled = cleanup_raw.strip().lower() in ("1", "true", "yes")
 
     stability_check_interval = float(_get(
         config, "mover", "stability_check_interval",
-        os.getenv("STABILITY_CHECK_INTERVAL", "2")
+        _env("STABILITY_CHECK_INTERVAL", "2")
     ))
     stability_max_checks = int(_get(
         config, "mover", "stability_max_checks",
-        os.getenv("STABILITY_MAX_CHECKS", "10")
+        _env("STABILITY_MAX_CHECKS", "10")
     ))
 
     return {
