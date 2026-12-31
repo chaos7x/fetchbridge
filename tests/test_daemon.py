@@ -4,16 +4,16 @@ Tests für _ensure_source_dir_ready() und _ensure_target_dir_ready()
 Start des InotifyTree-Watchers - sowie für den SIGTERM/SIGINT-Graceful-
 Shutdown-Mechanismus (install_signal_handlers()/shutdown_requested()).
 
-run_daemon() selbst wird hier bewusst nicht getestet: es importiert die
-inotify-Bibliothek erst innerhalb der Funktion (siehe Kommentar dort) und
-startet eine Endlosschleife - die beiden Validierungsfunktionen sowie die
-Signal-Handling-Logik wurden gerade deshalb aus run_daemon() herausgezogen,
-damit sie isoliert und ohne inotify-Abhängigkeit testbar sind.
+Die beiden Validierungsfunktionen sowie die Signal-Handling-Logik sind aus
+run_daemon() herausgezogen und werden isoliert getestet. TestRunDaemon lässt
+die echte Schleife laufen und beendet sie über das Shutdown-Flag.
 """
 
 import os
 import signal
 import stat
+import threading
+import time
 
 import pytest
 
@@ -214,3 +214,75 @@ class TestInstallSignalHandlers:
         daemon._handle_shutdown_signal(signal.SIGTERM, None)
 
         assert daemon.shutdown_requested() is True
+
+
+class TestRunDaemon:
+    """Startet run_daemon() mit echter Überwachung in einem Hintergrund-Thread."""
+
+    @pytest.fixture
+    def pipeline(self, daemon, config, mover, healthcheck, monkeypatch, tmp_path):
+        source, target = tmp_path / "source", tmp_path / "target"
+        source.mkdir()
+        target.mkdir()
+        conf = tmp_path / "fetchbridge.conf"
+        for name in ("SOURCE_DIR", "TARGET_DIR", "ALLOWED_EXTENSIONS", "TEMP_EXTENSIONS", "CLEANUP_EMPTY_DIRS",
+                     "STABILITY_CHECK_INTERVAL", "STABILITY_MAX_CHECKS"):
+            monkeypatch.setattr(config, name, getattr(config, name))
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(config, "CONFIG_FILE", conf)
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "conf.d")
+        monkeypatch.setattr(config, "CONFIG_CHECK_INTERVAL", 1)
+        monkeypatch.setattr(config, "_running_in_container", lambda: False)
+        monkeypatch.setattr(healthcheck, "HEARTBEAT_FILE", tmp_path / "heartbeat")
+        monkeypatch.setattr(daemon, "install_signal_handlers", lambda: None)
+        monkeypatch.setattr(daemon, "setup_logging", lambda cfg: None)
+        monkeypatch.setattr(mover, "SETTLE_SEC", 0, raising=False)
+
+        class Pipeline:
+            exit_code = None
+
+            def __init__(self):
+                self.source, self.target, self.conf = source, target, conf
+
+            def write_conf(self, general="", mover=""):
+                text = (f"[general]\nsource_dir = {source}\ntarget_dir = {target}\n{general}\n"
+                        f"[mover]\nstability_check_interval = 0\n{mover}\n")
+                conf.write_text(text, encoding="utf-8")
+
+            def _run(self):
+                try:
+                    daemon.run_daemon()
+                except SystemExit as e:
+                    self.exit_code = e.code
+
+            def start(self):
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
+
+            def wait_for(self, condition, timeout=5):
+                end = time.monotonic() + timeout
+                while time.monotonic() < end:
+                    if condition():
+                        return True
+                    time.sleep(0.05)
+                return False
+
+        p = Pipeline()
+        p.write_conf()
+        yield p
+        daemon._shutdown_requested = True
+        if hasattr(p, "thread"):
+            p.thread.join(5)
+            assert not p.thread.is_alive()
+
+    def test_file_finished_during_initial_scan_is_not_missed(self, daemon, pipeline, monkeypatch):
+        real_scan = daemon.scan_existing_files
+
+        def scan_then_new_file(*args):
+            real_scan(*args)
+            (pipeline.source / "late.mkv").write_bytes(b"x")
+
+        monkeypatch.setattr(daemon, "scan_existing_files", scan_then_new_file)
+        pipeline.start()
+
+        assert pipeline.wait_for(lambda: (pipeline.target / "late.mkv").exists())

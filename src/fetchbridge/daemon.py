@@ -176,9 +176,6 @@ def run_daemon():
     _ensure_source_dir_ready()
     _ensure_target_dir_ready()
 
-    scan_existing_files(shutdown_requested)
-    write_heartbeat()
-
     # Watch-Mask auf die tatsächlich relevanten Events beschränkt (abgeschlossene
     # Schreibvorgänge und Verschiebungen ins Verzeichnis). Ohne diese Einschränkung
     # abonniert InotifyTree ALLE Event-Typen, inkl. reiner Verzeichnis-Lesezugriffe -
@@ -191,6 +188,13 @@ def run_daemon():
         logger.critical(f"❌ Konnte InotifyTree für '{config.SOURCE_DIR}' nicht starten: {e}. Beende Prozess.")
         sys.exit(1)
     logger.debug(f"InotifyTree Überwachung gestartet auf: {config.SOURCE_DIR}")
+
+    # Scan erst NACH dem Start der Überwachung: der Scan kann bei vielen oder
+    # großen Dateien lange dauern, und was währenddessen fertig wurde, bliebe
+    # sonst bis zum nächsten Neustart liegen. Doppelte Meldungen (Scan und
+    # Event) sind unkritisch, process_file() überspringt Erledigtes.
+    scan_existing_files(shutdown_requested)
+    write_heartbeat()
 
     last_cfg_hash, _ = config.get_config_hash()
     last_cfg_check = time.monotonic()
