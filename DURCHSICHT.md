@@ -49,9 +49,9 @@ Test, der vorher scheiterte. Fehler in fremden Paketen waren nicht Thema.
 - Init-Skript: zweites `start` startete einen zweiten Dämon, `restart` startete einen gestoppten Dienst nicht.
 - `entrypoint.sh`: `docker run … -v` schlug fehl.
 
-## Offene Frage
+## Bewusst so gelassen (Entscheidung Marc, 2026-12-31)
 
-- RO-Quelle (auch: Ordner ohne Schreibrecht für fetchbridge): nach jedem Neustart wird alles noch einmal kopiert, weil das Gedächtnis nur im Prozess lebt. Eine Lösung braucht eine Statusdatei oder überspringt beim Start vorhandene Dateien.
+- RO-Quelle (auch: Ordner ohne Schreibrecht für fetchbridge): nach jedem Neustart wird alles noch einmal kopiert, weil das Gedächtnis nur im Prozess lebt. Eine Statusdatei wird dafür nicht eingeführt.
 
 ## Verdacht, nicht belegt und nicht geändert
 
