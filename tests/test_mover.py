@@ -9,6 +9,9 @@ erlaubter Endung (z.B. "evil.mkv" -> eine beliebige lesbare Datei) in
 SOURCE_DIR wäre damit ein Primitive für beliebigen Dateizugriff.
 """
 
+import errno
+from pathlib import Path
+
 
 def _patch_config(config, monkeypatch, source_dir, target_dir):
     monkeypatch.setattr(config, "SOURCE_DIR", source_dir)
@@ -202,3 +205,65 @@ class TestIsFileStable:
 
         assert video.exists()
         assert list(target_dir.iterdir()) == []
+
+
+def _dirs(config, monkeypatch, tmp_path):
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+    _patch_config(config, monkeypatch, source_dir, target_dir)
+    return source_dir, target_dir
+
+
+def _cross_device(mover, monkeypatch):
+    """Erzwingt den Kopieren+Löschen-Weg, als lägen Quelle und Ziel auf zwei Mounts."""
+
+    def fake_rename(_src, _dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(mover.os, "rename", fake_rename)
+
+
+class TestCopyIsAtomic:
+    """yt-upload darf in TARGET_DIR nie eine halbe Kopie unter dem echten Namen sehen."""
+
+    def _failing_write(self, mover, monkeypatch):
+        """Platte läuft nach der Hälfte voll, egal welcher Kopierweg benutzt wird."""
+        def partial_copy(_src, dst, **_kwargs):
+            Path(dst).write_bytes(b"half")
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(mover.shutil, "copy2", partial_copy)
+
+    def test_full_disk_leaves_no_partial_file_and_keeps_source(self, mover, config, tmp_path, monkeypatch):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"complete")
+        _cross_device(mover, monkeypatch)
+        self._failing_write(mover, monkeypatch)
+
+        mover.process_file(video)
+
+        assert list(target_dir.iterdir()) == []
+        assert video.read_bytes() == b"complete"
+
+    def test_final_name_only_appears_when_copy_is_complete(self, mover, config, tmp_path, monkeypatch):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"complete")
+        monkeypatch.setattr(mover, "is_writable", lambda p: False)
+        names_during_copy = []
+        real_copystat = mover.shutil.copystat
+
+        def spy(*args, **kwargs):
+            names_during_copy.extend(p.name for p in target_dir.iterdir())
+            return real_copystat(*args, **kwargs)
+
+        monkeypatch.setattr(mover.shutil, "copystat", spy)
+
+        mover.process_file(video)
+
+        assert "video.mkv" not in names_during_copy
+        assert all(n.startswith(".") and n.endswith(".part") for n in names_during_copy)
+        assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]

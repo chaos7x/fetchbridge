@@ -1,5 +1,7 @@
 """Datei-Verarbeitung: RW/RO-Erkennung, Verschieben/Kopieren, Aufräumen leerer Ordner."""
 
+import contextlib
+import hashlib
 import logging
 import os
 import shutil
@@ -50,6 +52,27 @@ def is_file_stable(filepath: Path) -> bool:
     return False
 
 
+def _copy_file(src: Path, dst: Path):
+    """
+    Kopiert src unter einem versteckten Zwischennamen ins Zielverzeichnis und
+    benennt erst die vollständige Kopie in dst um. Eine Kopie direkt unter dem
+    endgültigen Namen würde yt-upload schon halb fertig sehen und bliebe bei
+    einem Abbruch (Platte voll, Prozess beendet) als kaputtes Video liegen.
+    Der Zwischenname hängt nur vom Quellpfad ab: Reste eines per SIGKILL
+    beendeten Laufs überschreibt der nächste Versuch derselben Datei. Er ist
+    außerdem kurz, damit auch sehr lange Dateinamen nicht über NAME_MAX gehen.
+    """
+    tmp = dst.parent / f".fetchbridge-{hashlib.sha256(os.fsencode(src)).hexdigest()[:16]}.part"
+    try:
+        tmp.unlink(missing_ok=True)
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def _move_file(src: Path, dst: Path):
     """
     Versucht zuerst einen atomaren os.rename() - der hängt nur einen
@@ -72,7 +95,7 @@ def _move_file(src: Path, dst: Path):
             f"Partition, oder fehlende Schreibrechte auf dem Zielverzeichnis. "
             f"Falle zurück auf Kopieren+Löschen (langsamer): {src.name}"
         )
-        shutil.copy2(str(src), str(dst))
+        _copy_file(src, dst)
         src.unlink()
 
 
@@ -154,7 +177,7 @@ def process_file(filepath: Path):
                 cleanup_empty_dirs(source_parent)
         else:
             logger.info(f"📋 Kopiere (RO): {filepath.name} -> {dest_path.name}")
-            shutil.copy2(str(filepath), str(dest_path))
+            _copy_file(filepath, dest_path)
             logger.info(f"✅ Kopieren erfolgreich: {dest_path.name}")
 
     except OSError as e:
