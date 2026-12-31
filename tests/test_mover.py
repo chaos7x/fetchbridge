@@ -267,3 +267,25 @@ class TestCopyIsAtomic:
         assert "video.mkv" not in names_during_copy
         assert all(n.startswith(".") and n.endswith(".part") for n in names_during_copy)
         assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]
+
+
+class TestSourceChangedDuringCopy:
+    def test_source_is_kept_when_written_during_copy(self, mover, config, tmp_path, monkeypatch):
+        """Kopieren+Löschen darf nicht die Daten löschen, die nach dem Kopieren dazukamen."""
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"first")
+        _cross_device(mover, monkeypatch)
+        real_copystat = mover.shutil.copystat
+
+        def writer_continues(*args, **kwargs):
+            with video.open("ab") as f:
+                f.write(b" second")
+            return real_copystat(*args, **kwargs)
+
+        monkeypatch.setattr(mover.shutil, "copystat", writer_continues)
+
+        mover.process_file(video)
+
+        assert video.read_bytes() == b"first second"
+        assert list(target_dir.iterdir()) == []

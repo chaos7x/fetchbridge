@@ -1,6 +1,7 @@
 """Datei-Verarbeitung: RW/RO-Erkennung, Verschieben/Kopieren, Aufräumen leerer Ordner."""
 
 import contextlib
+import errno
 import hashlib
 import logging
 import os
@@ -65,7 +66,13 @@ def _copy_file(src: Path, dst: Path):
     tmp = dst.parent / f".fetchbridge-{hashlib.sha256(os.fsencode(src)).hexdigest()[:16]}.part"
     try:
         tmp.unlink(missing_ok=True)
+        before = src.stat()
         shutil.copy2(src, tmp)
+        # Wurde während des Kopierens weitergeschrieben, fehlt der Kopie das
+        # Ende - und _move_file() würde danach das vollständige Original löschen.
+        after = src.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise OSError(errno.EBUSY, "Quelldatei wurde während des Kopierens geändert", str(src))
         os.replace(tmp, dst)
     except BaseException:
         with contextlib.suppress(OSError):
