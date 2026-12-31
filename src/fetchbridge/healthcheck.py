@@ -77,7 +77,11 @@ def check_healthcheck() -> int:
         return 1
 
     age = time.time() - last_beat
-    if age > HEARTBEAT_MAX_AGE:
+    # Auch nach unten begrenzen: ein Heartbeat aus der Zukunft (Uhr wurde
+    # zurückgestellt) hielte einen toten Dämon sonst beliebig lange "gesund".
+    # Ein lebender Dämon überschreibt ihn nach wenigen Sekunden. Als
+    # Bereichsprüfung geschrieben, damit auch "nan" durchfällt.
+    if not -HEARTBEAT_MAX_AGE <= age <= HEARTBEAT_MAX_AGE:
         print(f"UNHEALTHY: Letzter Heartbeat ist {age:.0f}s alt (Limit: {HEARTBEAT_MAX_AGE}s)")
         return 1
 

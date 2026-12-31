@@ -2,6 +2,8 @@
 
 import time
 
+import pytest
+
 
 class TestHeartbeatAndHealthcheck:
     def test_missing_heartbeat_file_is_unhealthy(self, healthcheck, tmp_path, monkeypatch):
@@ -70,3 +72,13 @@ class TestDefaultHealthDir:
     def test_falls_back_to_tempdir(self, healthcheck, monkeypatch):
         monkeypatch.setattr(healthcheck.os.path, "isdir", lambda p: False)
         assert healthcheck._default_health_dir() == healthcheck.tempfile.gettempdir()
+
+
+@pytest.mark.parametrize("content", [str(time.time() + 86400), "nan", "inf"])
+def test_impossible_heartbeat_is_unhealthy(healthcheck, tmp_path, monkeypatch, content):
+    """Uhr zurückgestellt bzw. Datei kaputt: ein toter Dämon galt weiter als gesund."""
+    heartbeat_file = tmp_path / "fetchbridge.heartbeat"
+    heartbeat_file.write_text(content)
+    monkeypatch.setattr(healthcheck, "HEARTBEAT_FILE", heartbeat_file)
+
+    assert healthcheck.check_healthcheck() == 1
