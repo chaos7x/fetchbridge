@@ -6,8 +6,11 @@ import errno
 import os
 import select
 import shutil
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -154,3 +157,33 @@ class TestLostWatchesAndEvents:
         (tmp_path / "wakeup").write_bytes(b"x")
 
         assert next(tree.event_gen()) == (None, ["IN_Q_OVERFLOW"], str(tmp_path), "")
+
+
+def test_umlaut_name_matches_file_under_latin1_locale(tmp_path):
+    """
+    Pfade kodiert Python mit der Locale, Event-Namen wurden fest als UTF-8
+    gelesen: unter de_DE.ISO-8859-1 passte ein Umlaut-Name dann zu keiner Datei.
+    """
+    locale_dir = tmp_path / "locale"
+    locale_dir.mkdir()
+    built = shutil.which("localedef") and subprocess.run(
+        ["localedef", "-c", "-i", "de_DE", "-f", "ISO-8859-1", str(locale_dir / "de_DE.ISO-8859-1")],
+        capture_output=True, check=False)
+    if not (locale_dir / "de_DE.ISO-8859-1").is_dir():
+        pytest.skip(f"Locale nicht baubar: {built}")
+    watched = tmp_path / "watched"
+    watched.mkdir()
+    code = (
+        "import os, sys\n"
+        "from fetchbridge import inotify_tree as it\n"
+        "assert sys.getfilesystemencoding() == 'iso8859-1', sys.getfilesystemencoding()\n"
+        "tree = it.InotifyTree(sys.argv[1], it.IN_CLOSE_WRITE)\n"
+        "open(os.path.join(os.fsencode(sys.argv[1]), 'ü.mkv'.encode()), 'wb').close()\n"
+        "ev = next(e for e in tree.event_gen(timeout_s=2) if e)\n"
+        "assert os.path.exists(os.path.join(ev[2], ev[3])), ascii(ev)\n"
+    )
+    src = Path(__file__).resolve().parent.parent / "src"
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(watched)], capture_output=True, text=True, check=False,
+        env={"LOCPATH": str(locale_dir), "LC_ALL": "de_DE.ISO-8859-1", "PYTHONPATH": str(src), "PYTHONUTF8": "0"})
+    assert result.returncode == 0, result.stderr

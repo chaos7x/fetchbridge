@@ -104,7 +104,7 @@ class InotifyTree:
         while offset < len(buf):
             wd, mask, _cookie, length = _EVENT_HDR.unpack_from(buf, offset)
             offset += _EVENT_HDR.size
-            name = buf[offset:offset + length].rstrip(b"\0").decode("utf-8", "surrogateescape")
+            name = os.fsdecode(buf[offset:offset + length].rstrip(b"\0"))
             offset += length
             yield wd, mask, name
 
