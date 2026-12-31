@@ -347,6 +347,23 @@ def active_cfg(config, monkeypatch, tmp_path):
 
 
 class TestReloadConfig:
+    def test_broken_file_keeps_previous_settings(self, daemon, config, active_cfg, tmp_path):
+        """Ein Tippfehler setzte target_dir still auf den Default zurück - Videos im falschen Ordner."""
+        config.CONFIG_FILE.write_text(f"[general\ntarget_dir = {tmp_path / 'custom'}\n")
+
+        assert daemon._reload_config(active_cfg) is active_cfg
+        assert config.TARGET_DIR == tmp_path / "custom"
+
+    def test_file_broken_since_start_does_not_block_other_changes(self, daemon, config, active_cfg, tmp_path):
+        config.CONF_D_DIR.mkdir()
+        (config.CONF_D_DIR / "bad.conf").write_text("kaputt\n")
+        active = config.load_config()
+        config.CONFIG_FILE.write_text(f"[general]\ntarget_dir = {tmp_path / 'other'}\n")
+
+        daemon._reload_config(active)
+
+        assert config.TARGET_DIR == tmp_path / "other"
+
     def test_new_target_without_volume_is_rejected_in_container(self, daemon, config, active_cfg, tmp_path, monkeypatch):
         """Beim Start wird das geprüft, beim Neuladen nicht: Dateien im flüchtigen Container-Layer."""
         monkeypatch.setattr(config, "_running_in_container", lambda: True)

@@ -154,6 +154,14 @@ def _reload_config(active: dict) -> dict:
     """
     cfg = config.load_config()
 
+    # Eine bisher lesbare Datei hat jetzt einen Fehler: ihre Werte fielen sonst
+    # still auf die Defaults zurück und Dateien landeten im falschen Ziel.
+    # Dateien, die schon beim Laden davor unlesbar waren, blockieren nichts.
+    newly_broken = set(cfg["unreadable_files"]) - set(active["unreadable_files"])
+    if newly_broken:
+        logger.error(f"Config fehlerhaft ({', '.join(sorted(newly_broken))}), behalte die bisherigen Einstellungen.")
+        return active
+
     if cfg["source_dir"] != config.SOURCE_DIR:
         logger.warning(
             f"source_dir geändert ({config.SOURCE_DIR} -> {cfg['source_dir']}), "

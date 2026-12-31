@@ -160,12 +160,14 @@ def load_config():
     # except unten würde so einen Fall nie sehen, die Datei würde ohne jede
     # Warnung einfach ignoriert. Mit dem eigenen open() landet ein
     # Berechtigungsfehler dagegen in unserem eigenen except.
+    unreadable_files = []
     for f in config_files:
         try:
             with open(f, encoding="utf-8") as fp:
                 config.read_file(fp, source=str(f))
         except (OSError, configparser.Error, UnicodeDecodeError) as e:
             logger.warning(f"Fehler beim Lesen von {f}: {e}")
+            unreadable_files.append(str(f))
 
     source_dir = Path(_get(config, "general", "source_dir", os.getenv("SOURCE_DIR", str(SOURCE_DIR))))
     target_dir = Path(_get(config, "general", "target_dir", os.getenv("TARGET_DIR", str(TARGET_DIR))))
@@ -216,6 +218,7 @@ def load_config():
 
     return {
         "source_dir": source_dir,
+        "unreadable_files": unreadable_files,
         "target_dir": target_dir,
         "allowed_extensions": allowed_extensions,
         "temp_extensions": temp_extensions,
