@@ -10,7 +10,7 @@ from pathlib import Path
 from fetchbridge import config
 from fetchbridge.healthcheck import write_heartbeat
 from fetchbridge.logging_setup import setup_logging
-from fetchbridge.mover import process_file, scan_existing_files
+from fetchbridge.mover import RETRY_INTERVAL_SEC, process_file, retry_pending, scan_existing_files
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +194,7 @@ def run_daemon():
 
     last_cfg_hash, _ = config.get_config_hash()
     last_cfg_check = time.monotonic()
+    last_retry = time.monotonic()
 
     # WICHTIG: event_gen() mit timeout_s beendet sich nach einem einzigen
     # Idle-Timeout ohne Event selbst (StopIteration) - es ist KEIN
@@ -230,6 +231,10 @@ def run_daemon():
                         config.STABILITY_MAX_CHECKS = cfg["stability_max_checks"]
                         logging.getLogger().setLevel(cfg["log_level"])
                         _mkdir_group_writable(config.TARGET_DIR)
+
+            if (time.monotonic() - last_retry) >= RETRY_INTERVAL_SEC:
+                retry_pending(shutdown_requested)
+                last_retry = time.monotonic()
 
             if event is None:
                 continue

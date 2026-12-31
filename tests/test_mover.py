@@ -10,7 +10,11 @@ SOURCE_DIR wäre damit ein Primitive für beliebigen Dateizugriff.
 """
 
 import errno
+import os
+import time
 from pathlib import Path
+
+import pytest
 
 
 def _patch_config(config, monkeypatch, source_dir, target_dir):
@@ -423,6 +427,10 @@ class TestTargetInsideSource:
 
 
 class TestScanExistingFiles:
+    @pytest.fixture(autouse=True)
+    def no_settle(self, mover, monkeypatch):
+        monkeypatch.setattr(mover, "SETTLE_SEC", 0, raising=False)
+
     def test_scan_survives_cleanup_of_emptied_dirs(self, mover, config, tmp_path, monkeypatch):
         """Regression (Python 3.11/3.12): aufgeräumter Unterordner ließ rglob() abbrechen."""
         source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
@@ -445,3 +453,88 @@ class TestScanExistingFiles:
         mover.scan_existing_files(lambda: any(target_dir.iterdir()))
 
         assert len(list(target_dir.iterdir())) == 1
+
+
+class TestRetryPending:
+    """Zurückgestellte Dateien wurden nie wieder angefasst, bis der Dienst neu startete."""
+
+    def _later(self, mover, monkeypatch):
+        now = time.time()
+        monkeypatch.setattr(mover.time, "time", lambda: now + 3600)
+
+    def test_failed_file_is_retried_once_the_target_works_again(self, mover, config, tmp_path, monkeypatch):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"x")
+        target_dir.rmdir()
+
+        mover.process_file(video)
+        assert video.exists()
+
+        target_dir.mkdir()
+        self._later(mover, monkeypatch)
+        mover.retry_pending()
+
+        assert (target_dir / "video.mkv").exists()
+        assert not video.exists()
+
+    def test_still_growing_file_is_retried_after_it_settled(self, mover, config, tmp_path, monkeypatch):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"x")
+        real_sleep = mover.time.sleep
+
+        def growing(_seconds):
+            with video.open("ab") as f:
+                f.write(b"more")
+
+        monkeypatch.setattr(mover.time, "sleep", growing)
+        mover.process_file(video)
+        monkeypatch.setattr(mover.time, "sleep", real_sleep)
+        assert video.exists()
+
+        self._later(mover, monkeypatch)
+        mover.retry_pending()
+
+        assert (target_dir / "video.mkv").exists()
+
+    def test_vanished_file_is_forgotten(self, mover, config, tmp_path, monkeypatch):
+        source_dir, _ = _dirs(config, monkeypatch, tmp_path)
+        mover._pending.add(source_dir / "gone.mkv")
+
+        mover.retry_pending()
+
+        assert mover._pending == set()
+
+    def test_scan_leaves_paused_writer_alone(self, mover, config, tmp_path, monkeypatch):
+        """
+        Kopiert beim Start noch jemand, reicht die 2s-Stabilitätsprüfung nicht:
+        eine kurze Pause, und die halbe Datei landet in incoming.
+        """
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        with video.open("wb") as writer:
+            writer.write(b"half")
+            writer.flush()
+            mover.scan_existing_files()
+            assert list(target_dir.iterdir()) == []
+            writer.write(b" done")
+
+        self._later(mover, monkeypatch)
+        mover.retry_pending()
+
+        assert (target_dir / "video.mkv").read_bytes() == b"half done"
+
+    def test_full_disk_is_detected_before_copying(self, mover, config, tmp_path, monkeypatch, caplog):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"x")
+        _cross_device(mover, monkeypatch)
+        monkeypatch.setattr(mover.shutil, "disk_usage", lambda p: mover.shutil._ntuple_diskusage(10, 10, 0))
+        monkeypatch.setattr(mover.shutil, "copy2", lambda *a, **k: pytest.fail("darf nicht kopieren"))
+
+        mover.process_file(video)
+
+        assert video.exists()
+        assert list(target_dir.iterdir()) == []
+        assert "No space left" in caplog.text

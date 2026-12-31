@@ -23,6 +23,19 @@ logger = logging.getLogger(__name__)
 _copied: set[tuple] = set()
 
 
+# Dateien, die noch nicht verarbeitet werden konnten (wächst noch, Platte voll,
+# Ziel nicht erreichbar). retry_pending() versucht sie erneut - ohne das blieben
+# sie bis zum nächsten Neustart liegen, weil kein weiteres Event mehr kommt.
+_pending: set[Path] = set()
+
+RETRY_INTERVAL_SEC = 60
+# Dateien ohne abschließendes Event (Startscan, neuer Unterordner) gelten erst
+# als fertig, wenn sie so lange unverändert sind: ein Kopiervorgang kann länger
+# als die Stabilitätsprüfung pausieren. Gleicher Wert wie yt-uploads
+# incoming_settle_seconds.
+SETTLE_SEC = 60
+
+
 def _fingerprint(path: Path) -> tuple:
     st = path.stat()
     return (path.name, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
@@ -84,6 +97,10 @@ def _copy_file(src: Path, dst: Path):
     try:
         tmp.unlink(missing_ok=True)
         before = src.stat()
+        # Vorab prüfen statt bei jedem neuen Versuch die Platte vollzuschreiben,
+        # auf der womöglich gerade noch eine Aufnahme läuft.
+        if shutil.disk_usage(dst.parent).free < before.st_size:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(dst.parent))
         shutil.copy2(src, tmp)
         # Wurde während des Kopierens weitergeschrieben, fehlt der Kopie das
         # Ende - und _move_file() würde danach das vollständige Original löschen.
@@ -185,13 +202,45 @@ def process_file(filepath: Path):
     Verschiebt/kopiert eine fertige Datei. Ein Dateisystemfehler betrifft nur
     diese eine Datei: er wird geloggt und beendet nie den Dämon.
     """
+    _pending.discard(filepath)
     try:
-        _process_file(filepath)
+        done = _process_file(filepath)
     except OSError as e:
-        logger.warning(f"Fehler bei Verarbeitung von {filepath.name}: {e}")
+        logger.warning(f"Fehler bei Verarbeitung von {filepath.name}: {e} - neuer Versuch folgt")
+        done = False
+    if not done:
+        _pending.add(filepath)
 
 
-def _process_file(filepath: Path):
+def process_found_file(filepath: Path):
+    """
+    Wie process_file(), aber für Dateien, die nur gefunden wurden, ohne dass
+    ein Event den Abschluss des Schreibens gemeldet hat: frisch geänderte
+    werden erst nach SETTLE_SEC Ruhe verarbeitet. Schließt der Schreiber die
+    Datei vorher, erledigt das IN_CLOSE_WRITE-Event sie sofort.
+    """
+    try:
+        st = filepath.lstat()
+    except OSError:
+        _pending.discard(filepath)
+        return
+    if 0 <= time.time() - max(st.st_mtime, st.st_ctime) < SETTLE_SEC:
+        logger.debug(f"Noch zu frisch, warte auf Ruhe: {filepath}")
+        _pending.add(filepath)
+        return
+    process_file(filepath)
+
+
+def retry_pending(should_stop: Callable[[], bool] = lambda: False):
+    """Versucht zurückgestellte Dateien erneut (alle RETRY_INTERVAL_SEC vom Dämon aufgerufen)."""
+    for filepath in sorted(_pending):
+        if should_stop():
+            return
+        process_found_file(filepath)
+
+
+def _process_file(filepath: Path) -> bool:
+    """Gibt False zurück, wenn die Datei später noch einmal versucht werden soll."""
     # Symlinks explizit ablehnen, BEVOR is_file() (folgt Symlinks!) geprüft
     # wird: shutil.copy2()/shutil.move() folgen Symlinks standardmäßig und
     # würden den Inhalt des Linkziels nach TARGET_DIR kopieren/verschieben -
@@ -199,17 +248,17 @@ def _process_file(filepath: Path):
     # SOURCE_DIR wäre damit ein Primitive für beliebigen Dateizugriff.
     if filepath.is_symlink():
         logger.warning(f"⚠️ Ignoriere Symlink (Sicherheitsrisiko, wird nicht verfolgt): {filepath}")
-        return
+        return True
 
     if not filepath.is_file():
         logger.debug(f"Ignoriere (Keine reguläre Datei oder existiert nicht mehr): {filepath}")
-        return
+        return True
 
     ext = filepath.suffix.lower()
 
     if ext in config.TEMP_EXTENSIONS or filepath.name.startswith("."):
         logger.debug(f"Ignoriere Temp/Versteckte Datei: {filepath.name}")
-        return
+        return True
 
     # Liegt target_dir innerhalb von source_dir, melden sich die eben
     # verschobenen Dateien selbst wieder als neu und würden endlos umbenannt
@@ -218,18 +267,18 @@ def _process_file(filepath: Path):
     if target_real.is_relative_to(os.path.realpath(config.SOURCE_DIR)) \
             and Path(os.path.realpath(filepath)).is_relative_to(target_real):
         logger.debug(f"Ignoriere Datei im Zielverzeichnis: {filepath}")
-        return
+        return True
 
     if ext not in config.ALLOWED_EXTENSIONS:
         logger.debug(f"Ignoriere nicht unterstützte Endung '{ext}': {filepath.name}")
-        return
+        return True
 
     if not is_file_stable(filepath):
-        return
+        return False
 
     if _fingerprint(filepath) in _copied:
         logger.debug(f"Bereits kopiert, unverändert: {filepath}")
-        return
+        return True
 
     dest_path = _free_target_path(filepath.name)
     source_parent = filepath.parent
@@ -245,6 +294,7 @@ def _process_file(filepath: Path):
         _copy_file(filepath, dest_path)
         _copied.add(_fingerprint(filepath))
         logger.info(f"✅ Kopieren erfolgreich: {dest_path.name}")
+    return True
 
 
 def scan_existing_files(should_stop: Callable[[], bool] = lambda: False):
@@ -262,5 +312,5 @@ def scan_existing_files(should_stop: Callable[[], bool] = lambda: False):
             if filepath.suffix.lower() in config.ALLOWED_EXTENSIONS:
                 found_count += 1
                 logger.debug(f"Scan hat Datei gefunden: {filepath}")
-                process_file(filepath)
+                process_found_file(filepath)
     logger.debug(f"Initialer Scan beendet. {found_count} passende Datei(en) gescannt.")
