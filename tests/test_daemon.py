@@ -373,3 +373,14 @@ class TestReloadConfig:
         daemon._reload_config(active_cfg)
 
         assert config.TARGET_DIR == tmp_path / "custom"
+
+    def test_changed_log_file_is_applied(self, daemon, config, active_cfg, tmp_path, monkeypatch):
+        """README: alles außer source_dir wird im laufenden Betrieb übernommen."""
+        calls = []
+        monkeypatch.setattr(daemon, "setup_logging", calls.append)
+        config.CONFIG_FILE.write_text(
+            f"[general]\ntarget_dir = {tmp_path / 'custom'}\nlog_file = {tmp_path / 'x.log'}\n")
+
+        daemon._reload_config(active_cfg)
+
+        assert [c["log_file"] for c in calls] == [str(tmp_path / "x.log")]

@@ -182,6 +182,8 @@ def _reload_config(active: dict) -> dict:
     config.STABILITY_CHECK_INTERVAL = cfg["stability_check_interval"]
     config.STABILITY_MAX_CHECKS = cfg["stability_max_checks"]
     logging.getLogger().setLevel(cfg["log_level"])
+    if cfg["log_file"] != active["log_file"]:
+        setup_logging(cfg)
     return cfg
 
 
