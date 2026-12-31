@@ -8,9 +8,15 @@ import time
 from pathlib import Path
 
 from fetchbridge import config
-from fetchbridge.healthcheck import write_heartbeat
+from fetchbridge.healthcheck import write_heartbeat, write_heartbeat_if_due
 from fetchbridge.logging_setup import setup_logging
-from fetchbridge.mover import process_file, scan_existing_files
+from fetchbridge.mover import (
+    RETRY_INTERVAL_SEC,
+    process_file,
+    process_found_file,
+    retry_pending,
+    scan_existing_files,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +140,87 @@ def _ensure_target_dir_ready():
         sys.exit(1)
 
 
+def _target_dir_usable(target_dir: Path) -> bool:
+    """Wie _ensure_target_dir_ready(), aber ohne den laufenden Dämon zu beenden."""
+    try:
+        _mkdir_group_writable(target_dir)
+    except OSError as e:
+        logger.error(f"Neues target_dir '{target_dir}' konnte nicht angelegt werden: {e}.")
+        return False
+    if config._running_in_container() and not config._is_dedicated_mount(target_dir):
+        logger.error(f"Neues target_dir '{target_dir}' ist kein gemountetes Docker-Volume.")
+        return False
+    return True
+
+
+def _reload_config(active: dict) -> dict:
+    """
+    Lädt die geänderte Konfiguration und übernimmt sie, soweit sie brauchbar
+    ist. Gibt die danach geltende Konfiguration zurück.
+    """
+    cfg = config.load_config()
+
+    # Eine bisher lesbare Datei hat jetzt einen Fehler: ihre Werte fielen sonst
+    # still auf die Defaults zurück und Dateien landeten im falschen Ziel.
+    # Dateien, die schon beim Laden davor unlesbar waren, blockieren nichts.
+    newly_broken = set(cfg["unreadable_files"]) - set(active["unreadable_files"])
+    if newly_broken:
+        logger.error(f"Config fehlerhaft ({', '.join(sorted(newly_broken))}), behalte die bisherigen Einstellungen.")
+        return active
+
+    if cfg["source_dir"] != config.SOURCE_DIR:
+        logger.warning(
+            f"source_dir geändert ({config.SOURCE_DIR} -> {cfg['source_dir']}), "
+            "dies erfordert einen Neustart des Fetchbridge-Prozesses, da "
+            "InotifyTree fest an den Startpfad gebunden ist. "
+            "Änderung wird ignoriert, bis der Prozess neu gestartet wird."
+        )
+        return active
+
+    if cfg["target_dir"] != config.TARGET_DIR and not _target_dir_usable(cfg["target_dir"]):
+        logger.error(f"Behalte bisheriges target_dir '{config.TARGET_DIR}'.")
+        cfg["target_dir"] = config.TARGET_DIR
+
+    config.TARGET_DIR = cfg["target_dir"]
+    config.ALLOWED_EXTENSIONS = cfg["allowed_extensions"]
+    config.TEMP_EXTENSIONS = cfg["temp_extensions"]
+    config.CLEANUP_EMPTY_DIRS = cfg["cleanup_empty_dirs"]
+    config.STABILITY_CHECK_INTERVAL = cfg["stability_check_interval"]
+    config.STABILITY_MAX_CHECKS = cfg["stability_max_checks"]
+    logging.getLogger().setLevel(cfg["log_level"])
+    if cfg["log_file"] != active["log_file"]:
+        setup_logging(cfg)
+    return cfg
+
+
+def _source_dir_id(on_error=None):
+    """Identität des Verzeichnisses hinter source_dir, None wenn es fehlt."""
+    try:
+        st = config.SOURCE_DIR.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:  # z.B. kurzzeitig gestörtes Netzlaufwerk
+        logger.warning(f"source_dir '{config.SOURCE_DIR}' nicht prüfbar: {e}")
+        return on_error
+    return st.st_dev, st.st_ino
+
+
+def _start_watch(inotify_tree):
+    # Watch-Mask auf die tatsächlich relevanten Events beschränkt (abgeschlossene
+    # Schreibvorgänge und Verschiebungen ins Verzeichnis). Ohne diese Einschränkung
+    # abonniert InotifyTree ALLE Event-Typen, inkl. reiner Verzeichnis-Lesezugriffe -
+    # genau solche erzeugt cleanup_empty_dirs() selbst (iterdir()/rmdir() auf dem
+    # überwachten Baum), was sonst unnötige Selbst-Events erzeugen würde.
+    watch_mask = inotify_tree.IN_CLOSE_WRITE | inotify_tree.IN_MOVED_TO
+    try:
+        tree = inotify_tree.InotifyTree(str(config.SOURCE_DIR), mask=watch_mask)
+    except Exception as e:  # noqa: BLE001 - jeder Fehler hier soll fail-fast mit klarer Meldung beenden statt mit kryptischem Traceback
+        logger.critical(f"❌ Konnte InotifyTree für '{config.SOURCE_DIR}' nicht starten: {e}. Beende Prozess.")
+        sys.exit(1)
+    logger.debug(f"InotifyTree Überwachung gestartet auf: {config.SOURCE_DIR}")
+    return tree
+
+
 def run_daemon():
     # Lazy statt Modul-Top-Level-Import: --healthcheck/--version sollen auch
     # funktionieren, wenn inotify nicht verfügbar ist (inotify_tree wirft
@@ -143,6 +230,9 @@ def run_daemon():
 
     install_signal_handlers()
 
+    # Hash VOR dem Laden: eine Änderung während des (evtl. langen) Startscans
+    # gälte sonst als schon bekannt und würde nie übernommen.
+    last_cfg_hash, _ = config.get_config_hash()
     cfg = config.load_config()
     config.SOURCE_DIR = cfg["source_dir"]
     config.TARGET_DIR = cfg["target_dir"]
@@ -176,24 +266,18 @@ def run_daemon():
     _ensure_source_dir_ready()
     _ensure_target_dir_ready()
 
-    scan_existing_files()
+    watched_id = _source_dir_id()
+    i = _start_watch(inotify_tree)
+
+    # Scan erst NACH dem Start der Überwachung: der Scan kann bei vielen oder
+    # großen Dateien lange dauern, und was währenddessen fertig wurde, bliebe
+    # sonst bis zum nächsten Neustart liegen. Doppelte Meldungen (Scan und
+    # Event) sind unkritisch, process_file() überspringt Erledigtes.
+    scan_existing_files(shutdown_requested)
     write_heartbeat()
 
-    # Watch-Mask auf die tatsächlich relevanten Events beschränkt (abgeschlossene
-    # Schreibvorgänge und Verschiebungen ins Verzeichnis). Ohne diese Einschränkung
-    # abonniert InotifyTree ALLE Event-Typen, inkl. reiner Verzeichnis-Lesezugriffe -
-    # genau solche erzeugt cleanup_empty_dirs() selbst (iterdir()/rmdir() auf dem
-    # überwachten Baum), was sonst unnötige Selbst-Events erzeugen würde.
-    watch_mask = inotify_tree.IN_CLOSE_WRITE | inotify_tree.IN_MOVED_TO
-    try:
-        i = inotify_tree.InotifyTree(str(config.SOURCE_DIR), mask=watch_mask)
-    except Exception as e:  # noqa: BLE001 - inotify-Bibliothek hat keine eng gefasste Exception-Hierarchie; jeder Fehler hier soll fail-fast mit klarer Meldung beenden statt mit kryptischem Traceback
-        logger.critical(f"❌ Konnte InotifyTree für '{config.SOURCE_DIR}' nicht starten: {e}. Beende Prozess.")
-        sys.exit(1)
-    logger.debug(f"InotifyTree Überwachung gestartet auf: {config.SOURCE_DIR}")
-
-    last_cfg_hash, _ = config.get_config_hash()
     last_cfg_check = time.monotonic()
+    last_retry = time.monotonic()
 
     # WICHTIG: event_gen() mit timeout_s beendet sich nach einem einzigen
     # Idle-Timeout ohne Event selbst (StopIteration) - es ist KEIN
@@ -207,29 +291,37 @@ def run_daemon():
                 logger.info("Dämon-Modus beendet (Signal empfangen).")
                 return
 
+            # Nicht erst am Ende des Idle-Zyklus: der dauert CONFIG_CHECK_INTERVAL
+            # Sekunden und kann damit länger sein als HEARTBEAT_MAX_AGE.
+            write_heartbeat_if_due()
+
             if (time.monotonic() - last_cfg_check) >= config.CONFIG_CHECK_INTERVAL:
                 last_cfg_check = time.monotonic()
+
+                # inotify hängt am Verzeichnis selbst, nicht am Pfad: nach
+                # Löschen, Umbenennen oder Übermounten von source_dir kämen
+                # nie wieder Events, bei weiterhin "gesundem" Heartbeat.
+                current_id = _source_dir_id(on_error=watched_id)
+                if current_id is None:
+                    logger.critical(f"❌ source_dir '{config.SOURCE_DIR}' ist verschwunden. Beende Prozess.")
+                    sys.exit(1)
+                if current_id != watched_id:
+                    logger.warning(f"source_dir '{config.SOURCE_DIR}' wurde ausgetauscht, starte Überwachung neu.")
+                    watched_id = current_id
+                    i.close()
+                    i = _start_watch(inotify_tree)
+                    scan_existing_files(shutdown_requested)
+                    break
+
                 current_cfg_hash, _ = config.get_config_hash()
                 if current_cfg_hash != last_cfg_hash:
                     last_cfg_hash = current_cfg_hash
                     logger.info("🔄 Config-Änderung erkannt, lade neu...")
-                    cfg = config.load_config()
-                    if cfg["source_dir"] != config.SOURCE_DIR:
-                        logger.warning(
-                            f"source_dir geändert ({config.SOURCE_DIR} -> {cfg['source_dir']}), "
-                            "dies erfordert einen Neustart des Fetchbridge-Prozesses, da "
-                            "InotifyTree fest an den Startpfad gebunden ist. "
-                            "Änderung wird ignoriert, bis der Prozess neu gestartet wird."
-                        )
-                    else:
-                        config.TARGET_DIR = cfg["target_dir"]
-                        config.ALLOWED_EXTENSIONS = cfg["allowed_extensions"]
-                        config.TEMP_EXTENSIONS = cfg["temp_extensions"]
-                        config.CLEANUP_EMPTY_DIRS = cfg["cleanup_empty_dirs"]
-                        config.STABILITY_CHECK_INTERVAL = cfg["stability_check_interval"]
-                        config.STABILITY_MAX_CHECKS = cfg["stability_max_checks"]
-                        logging.getLogger().setLevel(cfg["log_level"])
-                        _mkdir_group_writable(config.TARGET_DIR)
+                    cfg = _reload_config(cfg)
+
+            if (time.monotonic() - last_retry) >= RETRY_INTERVAL_SEC:
+                retry_pending(shutdown_requested)
+                last_retry = time.monotonic()
 
             if event is None:
                 continue
@@ -243,6 +335,12 @@ def run_daemon():
                 logger.debug(f"Relevantes Event {type_names} auf {filename} -> Starte Verarbeitung")
                 process_file(full_path)
                 write_heartbeat()
+            elif "IN_Q_OVERFLOW" in type_names:
+                logger.warning("Event-Warteschlange des Kernels übergelaufen, scanne source_dir neu.")
+                scan_existing_files(shutdown_requested)
+            elif "IN_CREATE" in type_names:
+                # In einem neuen Unterordner vorgefunden, Schreiber evtl. noch aktiv.
+                process_found_file(Path(path) / filename)
 
         # event_gen() ist idle-timeout-bedingt ausgelaufen -> neu anstoßen,
         # statt den Daemon zu beenden.
