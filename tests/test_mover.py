@@ -394,3 +394,17 @@ class TestStabilitySingleCheck:
         monkeypatch.setattr(config, "STABILITY_MAX_CHECKS", 1)
 
         assert mover.is_file_stable(video) is True
+
+
+class TestTargetInsideSource:
+    def test_file_already_in_target_dir_is_not_renamed_again(self, mover, config, tmp_path, monkeypatch):
+        source_dir = tmp_path / "source"
+        target_dir = source_dir / "incoming"
+        target_dir.mkdir(parents=True)
+        _patch_config(config, monkeypatch, source_dir, target_dir)
+        (source_dir / "video.mkv").write_bytes(b"x")
+
+        mover.process_file(source_dir / "video.mkv")
+        mover.process_file(target_dir / "video.mkv")  # Event der eigenen Verschiebung
+
+        assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]

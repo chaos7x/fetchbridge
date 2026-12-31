@@ -210,6 +210,13 @@ def _process_file(filepath: Path):
         logger.debug(f"Ignoriere Temp/Versteckte Datei: {filepath.name}")
         return
 
+    # Liegt target_dir innerhalb von source_dir, melden sich die eben
+    # verschobenen Dateien selbst wieder als neu und würden endlos umbenannt
+    # (video_1.mkv, video_1_1.mkv, ...).
+    if Path(os.path.realpath(filepath)).is_relative_to(os.path.realpath(config.TARGET_DIR)):
+        logger.debug(f"Ignoriere Datei im Zielverzeichnis: {filepath}")
+        return
+
     if ext not in config.ALLOWED_EXTENSIONS:
         logger.debug(f"Ignoriere nicht unterstützte Endung '{ext}': {filepath.name}")
         return
