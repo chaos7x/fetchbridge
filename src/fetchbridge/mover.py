@@ -311,7 +311,7 @@ def scan_existing_files(should_stop: Callable[[], bool] = lambda: False):
     found_count = 0
     # os.walk statt rglob(): process_file() entfernt während des Durchlaufs
     # Dateien und (cleanup_empty_dirs) ganze Ordner - rglob() bricht darüber
-    # bis Python 3.12 mit FileNotFoundError ab, os.walk überspringt sie.
+    # unter Python 3.11 (Bookworm) mit FileNotFoundError ab, os.walk überspringt sie.
     for dirpath, _, filenames in os.walk(config.SOURCE_DIR):
         for filename in filenames:
             if should_stop():

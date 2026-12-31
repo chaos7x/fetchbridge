@@ -431,7 +431,7 @@ class TestScanExistingFiles:
         monkeypatch.setattr(mover, "SETTLE_SEC", 0, raising=False)
 
     def test_scan_survives_cleanup_of_emptied_dirs(self, mover, config, tmp_path, monkeypatch):
-        """Regression (Python 3.11/3.12): aufgeräumter Unterordner ließ rglob() abbrechen."""
+        """Regression (Python 3.11): aufgeräumter Unterordner ließ rglob() abbrechen."""
         source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
         monkeypatch.setattr(config, "CLEANUP_EMPTY_DIRS", True)
         for name in ("a", "b", "c"):

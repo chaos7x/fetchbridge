@@ -124,7 +124,7 @@ def setup_logging(cfg: dict | None = None, app_name: str = config.APP_NAME) -> N
 
     # Dateinamen können Zeichen enthalten, die sich nicht ausgeben lassen
     # (Latin-1-Umlaute von alten Datenträgern, Emojis ohne UTF-8-Locale).
-    # Statt die ganze Zeile zu verlieren, werden sie als \\xNN geschrieben.
+    # Statt die ganze Zeile zu verlieren, werden sie als \xNN geschrieben.
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="backslashreplace")
 

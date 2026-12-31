@@ -13,8 +13,9 @@ Eine Übersicht der internen Architektur (Module, Datenfluss, Diagramm) findet s
 * **Echtzeit-Überwachung:** Reagiert ohne Verzögerung auf Dateisystem-Events (`IN_MOVED_TO`, `IN_CLOSE_WRITE`) mittels `inotify` - über einen eigenen, abhängigkeitsfreien ctypes-Wrapper (`inotify_tree.py`), der neben Linux auch für FreeBSD ≥ 14.5 ausgelegt ist.
 * **Intelligente RW/RO-Erkennung:**
   * **Read-Write (RW):** Verschiebt Dateien direkt ins Zielverzeichnis und räumt leere Quellordner automatisch auf.
-  * **Read-Only (RO):** Kopiert Dateien sicher, falls das Quellverzeichnis schreibgeschützt gemountet ist.
-* **Initialer Scan:** Verarbeitet beim Start automatisch alle bereits im Quellordner vorhandenen Videos.
+  * **Read-Only (RO):** Kopiert Dateien sicher, falls das Quellverzeichnis schreibgeschützt gemountet ist. Die Kopie erscheint erst vollständig unter ihrem Namen (vorher versteckt als `.fetchbridge-….part`).
+* **Initialer Scan:** Verarbeitet beim Start automatisch alle bereits im Quellordner vorhandenen Videos (in den letzten 60 Sekunden geänderte erst, wenn sie zur Ruhe gekommen sind).
+* **Erneuter Versuch:** Was sich nicht verschieben ließ (Platte voll, Ziel nicht erreichbar, Datei wächst noch), wird jede Minute erneut versucht.
 * **Filter-Mechanismus:** Ignoriert temporäre Downloads (`.part`, `.ytdl`, `.tmp`), versteckte Dateien sowie ununterstützte Formate.
 * **Kollisionsschutz:** Benennt Zieldateien bei Namensgleichheit automatisch um (`video_1.mp4`).
 * **Hot-Reloading der Konfiguration:** Überwacht die Konfigurationsdatei und übernimmt Änderungen automatisch im laufenden Betrieb (außer `source_dir`, das einen Neustart erfordert).
