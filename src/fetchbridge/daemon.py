@@ -176,7 +176,7 @@ def run_daemon():
     _ensure_source_dir_ready()
     _ensure_target_dir_ready()
 
-    scan_existing_files()
+    scan_existing_files(shutdown_requested)
     write_heartbeat()
 
     # Watch-Mask auf die tatsächlich relevanten Events beschränkt (abgeschlossene

@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from fetchbridge import config
@@ -244,12 +245,20 @@ def _process_file(filepath: Path):
         logger.info(f"✅ Kopieren erfolgreich: {dest_path.name}")
 
 
-def scan_existing_files():
+def scan_existing_files(should_stop: Callable[[], bool] = lambda: False):
     logger.info("Scanne nach bereits vorhandenen fertigen Dateien...")
     found_count = 0
-    for filepath in config.SOURCE_DIR.rglob("*"):
-        if filepath.is_file() and filepath.suffix.lower() in config.ALLOWED_EXTENSIONS:
-            found_count += 1
-            logger.debug(f"Scan hat Datei gefunden: {filepath}")
-            process_file(filepath)
+    # os.walk statt rglob(): process_file() entfernt während des Durchlaufs
+    # Dateien und (cleanup_empty_dirs) ganze Ordner - rglob() bricht darüber
+    # bis Python 3.12 mit FileNotFoundError ab, os.walk überspringt sie.
+    for dirpath, _, filenames in os.walk(config.SOURCE_DIR):
+        for filename in filenames:
+            if should_stop():
+                logger.info("Scan abgebrochen (Beenden angefordert).")
+                return
+            filepath = Path(dirpath) / filename
+            if filepath.suffix.lower() in config.ALLOWED_EXTENSIONS:
+                found_count += 1
+                logger.debug(f"Scan hat Datei gefunden: {filepath}")
+                process_file(filepath)
     logger.debug(f"Initialer Scan beendet. {found_count} passende Datei(en) gescannt.")

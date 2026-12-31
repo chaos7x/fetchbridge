@@ -408,3 +408,28 @@ class TestTargetInsideSource:
         mover.process_file(target_dir / "video.mkv")  # Event der eigenen Verschiebung
 
         assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]
+
+
+class TestScanExistingFiles:
+    def test_scan_survives_cleanup_of_emptied_dirs(self, mover, config, tmp_path, monkeypatch):
+        """Regression (Python 3.11/3.12): aufgeräumter Unterordner ließ rglob() abbrechen."""
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        monkeypatch.setattr(config, "CLEANUP_EMPTY_DIRS", True)
+        for name in ("a", "b", "c"):
+            (source_dir / name).mkdir()
+            (source_dir / name / f"{name}.mkv").write_bytes(b"x")
+
+        mover.scan_existing_files()
+
+        assert sorted(p.name for p in target_dir.iterdir()) == ["a.mkv", "b.mkv", "c.mkv"]
+        assert list(source_dir.iterdir()) == []
+
+    def test_scan_stops_after_current_file_on_shutdown(self, mover, config, tmp_path, monkeypatch):
+        """SIGTERM während des Scans: aktuelle Datei fertig, dann Schluss (wie im Handler dokumentiert)."""
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        for i in range(3):
+            (source_dir / f"{i}.mkv").write_bytes(b"x")
+
+        mover.scan_existing_files(lambda: any(target_dir.iterdir()))
+
+        assert len(list(target_dir.iterdir())) == 1
