@@ -156,7 +156,8 @@ class TestLostWatchesAndEvents:
         )
         (tmp_path / "wakeup").write_bytes(b"x")
 
-        assert next(tree.event_gen()) == (None, ["IN_Q_OVERFLOW"], str(tmp_path), "")
+        events = tree.event_gen(yield_nones=False, timeout_s=1)
+        assert next(events, None) == (None, ["IN_Q_OVERFLOW"], str(tmp_path), "")
 
 
 def test_umlaut_name_matches_file_under_latin1_locale(tmp_path):
