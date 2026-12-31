@@ -114,6 +114,15 @@ class InotifyTree:
                     continue
                 if mask & IN_ISDIR and mask & (IN_CREATE | IN_MOVED_TO):
                     self._add_tree(os.path.join(path, name))
+                    # Was schon im Verzeichnis lag, bevor der Watch stand, hat
+                    # nie ein eigenes Event ausgelöst - daher hier nachmelden.
+                    # Bei IN_CREATE ist offen, ob der Schreiber fertig ist:
+                    # der Empfänger muss das selbst prüfen.
+                    kind = "IN_MOVED_TO" if mask & IN_MOVED_TO else "IN_CREATE"
+                    for dirpath, _, filenames in os.walk(os.path.join(path, name)):
+                        for filename in filenames:
+                            last_event = time.monotonic()
+                            yield (None, [kind], dirpath, filename)
                 if not mask & self._mask:
                     continue
                 last_event = time.monotonic()

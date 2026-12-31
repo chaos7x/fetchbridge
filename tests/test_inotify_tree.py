@@ -90,3 +90,29 @@ class TestInotifyTree:
         tree = inotify_tree.InotifyTree(str(tmp_path), mask=_mask(inotify_tree))
         tree.close()
         tree.close()
+
+
+class TestFilesInNewDirectories:
+    """Dateien, die schon im Ordner lagen, bevor der Watch stand, blieben unbemerkt."""
+
+    def test_directory_moved_in_reports_its_files(self, inotify_tree, tmp_path):
+        outside = tmp_path / "outside"
+        (outside / "deep").mkdir(parents=True)
+        (outside / "deep" / "video.mkv").write_bytes(b"x")
+        watched = tmp_path / "watched"
+        watched.mkdir()
+        tree = inotify_tree.InotifyTree(str(watched), mask=_mask(inotify_tree))
+
+        events = _collect(tree, lambda: outside.rename(watched / "new"))
+
+        assert (None, ["IN_MOVED_TO"], str(watched / "new" / "deep"), "video.mkv") in events
+
+    def test_file_written_right_after_mkdir_is_reported(self, inotify_tree, tmp_path):
+        tree = inotify_tree.InotifyTree(str(tmp_path), mask=_mask(inotify_tree))
+        # Beides, bevor event_gen() die Events liest und den Watch setzen kann
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "video.mkv").write_bytes(b"x")
+
+        events = [e for e in tree.event_gen(timeout_s=1) if e is not None]
+
+        assert (None, ["IN_CREATE"], str(tmp_path / "sub"), "video.mkv") in events

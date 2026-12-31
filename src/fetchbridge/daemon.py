@@ -10,7 +10,7 @@ from pathlib import Path
 from fetchbridge import config
 from fetchbridge.healthcheck import write_heartbeat
 from fetchbridge.logging_setup import setup_logging
-from fetchbridge.mover import RETRY_INTERVAL_SEC, process_file, retry_pending, scan_existing_files
+from fetchbridge.mover import RETRY_INTERVAL_SEC, process_file, process_found_file, retry_pending, scan_existing_files
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +248,9 @@ def run_daemon():
                 logger.debug(f"Relevantes Event {type_names} auf {filename} -> Starte Verarbeitung")
                 process_file(full_path)
                 write_heartbeat()
+            elif "IN_CREATE" in type_names:
+                # In einem neuen Unterordner vorgefunden, Schreiber evtl. noch aktiv.
+                process_found_file(Path(path) / filename)
 
         # event_gen() ist idle-timeout-bedingt ausgelaufen -> neu anstoßen,
         # statt den Daemon zu beenden.
