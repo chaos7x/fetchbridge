@@ -156,7 +156,34 @@ def cleanup_empty_dirs(directory: Path):
         logger.warning(f"Fehler beim Aufräumen von {directory}: {e}")
 
 
+def _free_target_path(filename: str) -> Path:
+    """Freier Name in TARGET_DIR, bei Kollision mit angehängter Nummer (video_1.mkv)."""
+    dest_path = config.TARGET_DIR / filename
+    stem, suffix = dest_path.stem, dest_path.suffix
+    counter = 1
+    while dest_path.exists():
+        # Dateinamen dürfen höchstens 255 Bytes lang sein (Umlaute zählen
+        # doppelt, Emojis vierfach) - der angehängte Zähler darf das nicht sprengen.
+        while len(os.fsencode(f"{stem}_{counter}{suffix}")) > 255:
+            stem = stem[:-1]
+        dest_path = config.TARGET_DIR / f"{stem}_{counter}{suffix}"
+        counter += 1
+        logger.debug(f"Ziel existiert bereits. Neuer Name: {dest_path.name}")
+    return dest_path
+
+
 def process_file(filepath: Path):
+    """
+    Verschiebt/kopiert eine fertige Datei. Ein Dateisystemfehler betrifft nur
+    diese eine Datei: er wird geloggt und beendet nie den Dämon.
+    """
+    try:
+        _process_file(filepath)
+    except OSError as e:
+        logger.warning(f"Fehler bei Verarbeitung von {filepath.name}: {e}")
+
+
+def _process_file(filepath: Path):
     # Symlinks explizit ablehnen, BEVOR is_file() (folgt Symlinks!) geprüft
     # wird: shutil.copy2()/shutil.move() folgen Symlinks standardmäßig und
     # würden den Inhalt des Linkziels nach TARGET_DIR kopieren/verschieben -
@@ -187,33 +214,20 @@ def process_file(filepath: Path):
         logger.debug(f"Bereits kopiert, unverändert: {filepath}")
         return
 
-    filename = filepath.name
-    dest_path = config.TARGET_DIR / filename
-
-    counter = 1
-    original_dest = dest_path
-    while dest_path.exists():
-        dest_path = config.TARGET_DIR / f"{original_dest.stem}_{counter}{original_dest.suffix}"
-        counter += 1
-        logger.debug(f"Ziel existiert bereits. Neuer Name: {dest_path.name}")
-
+    dest_path = _free_target_path(filepath.name)
     source_parent = filepath.parent
 
-    try:
-        if is_writable(filepath):
-            logger.info(f"🚚 Verschiebe (RW): {filepath.name} -> {dest_path.name}")
-            _move_file(filepath, dest_path)
-            logger.info(f"✅ Verschieben erfolgreich: {dest_path.name}")
-            if config.CLEANUP_EMPTY_DIRS:
-                cleanup_empty_dirs(source_parent)
-        else:
-            logger.info(f"📋 Kopiere (RO): {filepath.name} -> {dest_path.name}")
-            _copy_file(filepath, dest_path)
-            _copied.add(_fingerprint(filepath))
-            logger.info(f"✅ Kopieren erfolgreich: {dest_path.name}")
-
-    except OSError as e:
-        logger.warning(f"Fehler bei Verarbeitung von {filename}: {e}")
+    if is_writable(filepath):
+        logger.info(f"🚚 Verschiebe (RW): {filepath.name} -> {dest_path.name}")
+        _move_file(filepath, dest_path)
+        logger.info(f"✅ Verschieben erfolgreich: {dest_path.name}")
+        if config.CLEANUP_EMPTY_DIRS:
+            cleanup_empty_dirs(source_parent)
+    else:
+        logger.info(f"📋 Kopiere (RO): {filepath.name} -> {dest_path.name}")
+        _copy_file(filepath, dest_path)
+        _copied.add(_fingerprint(filepath))
+        logger.info(f"✅ Kopieren erfolgreich: {dest_path.name}")
 
 
 def scan_existing_files():

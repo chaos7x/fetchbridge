@@ -334,3 +334,33 @@ class TestNoDuplicateCopies:
 
         assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]
         assert "nicht löschen" in caplog.text
+
+
+class TestProcessFileNeverCrashesDaemon:
+    def test_name_collision_with_maximum_length_name(self, mover, config, tmp_path, monkeypatch):
+        """Umlaute zählen doppelt: 125 'ü' + '.mkv' sind 254 Bytes, '_1' sprengt das Limit."""
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        name = "ü" * 125 + ".mkv"
+        (target_dir / name).write_bytes(b"old")
+        (source_dir / name).write_bytes(b"new")
+
+        mover.process_file(source_dir / name)
+
+        assert (target_dir / name).read_bytes() == b"old"
+        assert [p.read_bytes() for p in target_dir.glob("*_1.mkv")] == [b"new"]
+
+    def test_unreachable_target_dir_is_logged_not_raised(self, mover, config, tmp_path, monkeypatch, caplog):
+        source_dir, _ = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"x")
+
+        class NoAccess(type(tmp_path)):
+            def exists(self, **_kwargs):
+                raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(config, "TARGET_DIR", NoAccess(tmp_path / "locked"))
+
+        mover.process_file(video)
+
+        assert video.exists()
+        assert "Permission denied" in caplog.text
