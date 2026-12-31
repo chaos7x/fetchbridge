@@ -2,11 +2,14 @@
 Tests für inotify_tree.InotifyTree (eigener ctypes-Wrapper statt des PyPI-
 Pakets "inotify") gegen echte Dateisystem-Events - läuft in CI unter Linux.
 """
+import errno
 import os
 import select
 import shutil
 import threading
 import time
+
+import pytest
 
 
 def _collect(tree, action, timeout_s=1):
@@ -116,3 +119,38 @@ class TestFilesInNewDirectories:
         events = [e for e in tree.event_gen(timeout_s=1) if e is not None]
 
         assert (None, ["IN_CREATE"], str(tmp_path / "sub"), "video.mkv") in events
+
+
+class TestLostWatchesAndEvents:
+    def test_missing_root_raises(self, inotify_tree, tmp_path):
+        """Vorher: still ohne Watch weitergelaufen, der Dämon hätte nie etwas gesehen."""
+        with pytest.raises(OSError):
+            inotify_tree.InotifyTree(str(tmp_path / "missing"), mask=_mask(inotify_tree))
+
+    def test_unwatchable_subdir_is_logged(self, inotify_tree, tmp_path, monkeypatch, caplog):
+        """z.B. fs.inotify.max_user_watches erreicht."""
+        (tmp_path / "sub").mkdir()
+        real_check = inotify_tree._check
+        calls = []
+
+        def limited(ret):
+            calls.append(ret)
+            if len(calls) > 2:  # inotify_init1 und die Wurzel gelingen noch
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_check(ret)
+
+        monkeypatch.setattr(inotify_tree, "_check", limited)
+        inotify_tree.InotifyTree(str(tmp_path), mask=_mask(inotify_tree))
+
+        assert str(tmp_path / "sub") in caplog.text
+
+    def test_queue_overflow_is_reported(self, inotify_tree, tmp_path, monkeypatch):
+        """Der Kernel meldet verworfene Events mit wd=-1 - das wurde still übergangen."""
+        tree = inotify_tree.InotifyTree(str(tmp_path), mask=_mask(inotify_tree))
+        monkeypatch.setattr(
+            tree, "_read_events",
+            lambda: iter([(-1, inotify_tree.IN_Q_OVERFLOW, "")])
+        )
+        (tmp_path / "wakeup").write_bytes(b"x")
+
+        assert next(tree.event_gen()) == (None, ["IN_Q_OVERFLOW"], str(tmp_path), "")

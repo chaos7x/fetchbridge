@@ -248,6 +248,9 @@ def run_daemon():
                 logger.debug(f"Relevantes Event {type_names} auf {filename} -> Starte Verarbeitung")
                 process_file(full_path)
                 write_heartbeat()
+            elif "IN_Q_OVERFLOW" in type_names:
+                logger.warning("Event-Warteschlange des Kernels übergelaufen, scanne source_dir neu.")
+                scan_existing_files(shutdown_requested)
             elif "IN_CREATE" in type_names:
                 # In einem neuen Unterordner vorgefunden, Schreiber evtl. noch aktiv.
                 process_found_file(Path(path) / filename)
