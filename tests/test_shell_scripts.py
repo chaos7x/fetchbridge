@@ -60,3 +60,19 @@ class TestInitScript:
         assert init("stop") == 0
         assert init.pids() == []
         assert init("stop") == 0
+
+
+@pytest.mark.parametrize("args, expected", [
+    (["-v"], "-v"), (["--healthcheck"], "--healthcheck"), ([], "-D"),
+])
+def test_entrypoint_passes_options_to_fetchbridge(tmp_path, args, expected):
+    """README nennt -v: im Container endete das mit "exec: -v: not found"."""
+    fake = tmp_path / "fetchbridge"
+    fake.write_text('#!/bin/sh\necho "ARGS:$*"\n')
+    fake.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", str(REPO_ROOT / "entrypoint.sh"), *args], capture_output=True, text=True, check=False,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+
+    assert f"ARGS:{expected}" in result.stdout, result.stderr
