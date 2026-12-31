@@ -14,6 +14,19 @@ from fetchbridge import config
 logger = logging.getLogger(__name__)
 
 
+# Dateien, deren Kopie schon in TARGET_DIR gelandet ist, während das Original
+# liegen blieb (RO-Quelle, oder Löschen nach dem Kopieren fehlgeschlagen).
+# Ohne das Gedächtnis erzeugt jedes weitere Event für dieselbe unveränderte
+# Datei eine zusätzliche Kopie (video_1.mkv) und damit einen doppelten Upload.
+# Gilt nur bis zum Neustart des Prozesses.
+_copied: set[tuple] = set()
+
+
+def _fingerprint(path: Path) -> tuple:
+    st = path.stat()
+    return (path.name, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def is_file_stable(filepath: Path) -> bool:
     """
     Prüft per Dateigrößenvergleich über die Zeit, ob eine Datei noch von
@@ -103,7 +116,14 @@ def _move_file(src: Path, dst: Path):
             f"Falle zurück auf Kopieren+Löschen (langsamer): {src.name}"
         )
         _copy_file(src, dst)
-        src.unlink()
+        try:
+            src.unlink()
+        except OSError as unlink_error:
+            _copied.add(_fingerprint(src))
+            logger.error(
+                f"Kopie liegt im Ziel, aber das Original ließ sich nicht löschen und "
+                f"bleibt liegen: {src} ({unlink_error})"
+            )
 
 
 def is_writable(path: Path) -> bool:
@@ -163,6 +183,10 @@ def process_file(filepath: Path):
     if not is_file_stable(filepath):
         return
 
+    if _fingerprint(filepath) in _copied:
+        logger.debug(f"Bereits kopiert, unverändert: {filepath}")
+        return
+
     filename = filepath.name
     dest_path = config.TARGET_DIR / filename
 
@@ -185,6 +209,7 @@ def process_file(filepath: Path):
         else:
             logger.info(f"📋 Kopiere (RO): {filepath.name} -> {dest_path.name}")
             _copy_file(filepath, dest_path)
+            _copied.add(_fingerprint(filepath))
             logger.info(f"✅ Kopieren erfolgreich: {dest_path.name}")
 
     except OSError as e:

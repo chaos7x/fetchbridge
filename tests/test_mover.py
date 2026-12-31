@@ -289,3 +289,48 @@ class TestSourceChangedDuringCopy:
 
         assert video.read_bytes() == b"first second"
         assert list(target_dir.iterdir()) == []
+
+
+class TestNoDuplicateCopies:
+    def test_second_event_for_unchanged_ro_file_is_ignored(self, mover, config, tmp_path, monkeypatch):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"x")
+        monkeypatch.setattr(mover, "is_writable", lambda p: False)
+
+        mover.process_file(video)
+        mover.process_file(video)
+
+        assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]
+
+    def test_changed_ro_file_is_copied_again(self, mover, config, tmp_path, monkeypatch):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"x")
+        monkeypatch.setattr(mover, "is_writable", lambda p: False)
+
+        mover.process_file(video)
+        video.write_bytes(b"new content")
+        mover.process_file(video)
+
+        assert sorted(p.name for p in target_dir.iterdir()) == ["video.mkv", "video_1.mkv"]
+
+    def test_undeletable_source_is_copied_only_once(self, mover, config, tmp_path, monkeypatch, caplog):
+        source_dir, target_dir = _dirs(config, monkeypatch, tmp_path)
+        video = source_dir / "video.mkv"
+        video.write_bytes(b"x")
+        _cross_device(mover, monkeypatch)
+        real_unlink = Path.unlink
+
+        def deny(self, *args, **kwargs):
+            if self == video:
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", deny)
+
+        mover.process_file(video)
+        mover.process_file(video)
+
+        assert [p.name for p in target_dir.iterdir()] == ["video.mkv"]
+        assert "nicht löschen" in caplog.text
