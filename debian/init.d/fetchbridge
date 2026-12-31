@@ -30,28 +30,42 @@ do_start() {
     # RuntimeDirectory= in der systemd-Unit): gehoert dem Dienstuser, ein
     # anderer lokaler User kann die Datei dort weder vorab anlegen noch per
     # Symlink unterschieben - anders als unter festem Namen im gemeinsamen /tmp.
-    install -d -o "$RUN_AS" -g "$RUN_AS" -m 0755 "/run/$NAME"
+    install -d -o "$RUN_AS" -g "$RUN_AS" -m 0755 "/run/$NAME" || return 2
     # --background: fetchbridge daemonisiert sich nicht selbst (laeuft im
     # Vordergrund, wie unter systemd Type=simple) - start-stop-daemon
     # uebernimmt das Forken. --chuid ruft initgroups() fuer RUN_AS auf,
     # wodurch auch die media-pipeline-Zusatzgruppe (siehe postinst.sh)
     # greift, genau wie SupplementaryGroups= in fetchbridge.service.
+    # --startas statt --exec: --exec vergleicht zusaetzlich /proc/<pid>/exe mit
+    # dem Skriptpfad, dort steht bei Python aber der Interpreter. Ein laufender
+    # Dienst wurde damit nie erkannt, ein zweites "start" startete einen
+    # zweiten Daemon und ueberschrieb die PID-Datei des ersten.
     start-stop-daemon --start --quiet --background --make-pidfile \
         --pidfile "$PIDFILE" --chuid "$RUN_AS:$RUN_AS" \
-        --exec "$DAEMON" --test > /dev/null \
+        --startas "$DAEMON" --test > /dev/null \
         || return 1
     start-stop-daemon --start --quiet --background --make-pidfile \
         --pidfile "$PIDFILE" --chuid "$RUN_AS:$RUN_AS" \
-        --exec "$DAEMON" -- $DAEMON_ARGS \
+        --startas "$DAEMON" -- $DAEMON_ARGS \
         || return 2
+}
+
+# Rueckgabe 1 heisst "lief schon" (do_start) bzw. "lief nicht" (do_stop) und
+# ist nach LSB kein Fehler. Ohne "|| RC=$?" bricht set -e das Skript dort ab:
+# "restart" bei gestopptem Dienst startete ihn deshalb nie.
+run_step() {
+    RC=0
+    "$1" || RC=$?
+    [ "$RC" -ne 1 ] || RC=0
+    return "$RC"
 }
 
 do_stop() {
     # --retry=TERM/10/KILL/5: erst SIGTERM (der Daemon laesst eine gerade
     # laufende process_file()-Verschiebung fertig werden, siehe daemon.py),
     # erst nach 10s Wartezeit ohne Erfolg SIGKILL als letzter Ausweg.
-    start-stop-daemon --stop --quiet --retry=TERM/10/KILL/5 --pidfile "$PIDFILE"
-    RETVAL="$?"
+    RETVAL=0
+    start-stop-daemon --stop --quiet --retry=TERM/10/KILL/5 --pidfile "$PIDFILE" || RETVAL="$?"
     rm -f "$PIDFILE"
     return "$RETVAL"
 }
@@ -59,19 +73,18 @@ do_stop() {
 case "$1" in
   start)
     log_daemon_msg "Starting $NAME" "$NAME"
-    do_start
-    log_end_msg $?
+    RC=0; run_step do_start || RC=$?
+    log_end_msg "$RC"
     ;;
   stop)
     log_daemon_msg "Stopping $NAME" "$NAME"
-    do_stop
-    log_end_msg $?
+    RC=0; run_step do_stop || RC=$?
+    log_end_msg "$RC"
     ;;
   restart|force-reload)
     log_daemon_msg "Restarting $NAME" "$NAME"
-    do_stop
-    do_start
-    log_end_msg $?
+    RC=0; { run_step do_stop && run_step do_start; } || RC=$?
+    log_end_msg "$RC"
     ;;
   status)
     status_of_proc -p "$PIDFILE" "$DAEMON" "$NAME"

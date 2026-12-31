@@ -4,16 +4,16 @@ Tests für _ensure_source_dir_ready() und _ensure_target_dir_ready()
 Start des InotifyTree-Watchers - sowie für den SIGTERM/SIGINT-Graceful-
 Shutdown-Mechanismus (install_signal_handlers()/shutdown_requested()).
 
-run_daemon() selbst wird hier bewusst nicht getestet: es importiert die
-inotify-Bibliothek erst innerhalb der Funktion (siehe Kommentar dort) und
-startet eine Endlosschleife - die beiden Validierungsfunktionen sowie die
-Signal-Handling-Logik wurden gerade deshalb aus run_daemon() herausgezogen,
-damit sie isoliert und ohne inotify-Abhängigkeit testbar sind.
+Die beiden Validierungsfunktionen sowie die Signal-Handling-Logik sind aus
+run_daemon() herausgezogen und werden isoliert getestet. TestRunDaemon lässt
+die echte Schleife laufen und beendet sie über das Shutdown-Flag.
 """
 
 import os
 import signal
 import stat
+import threading
+import time
 
 import pytest
 
@@ -214,3 +214,183 @@ class TestInstallSignalHandlers:
         daemon._handle_shutdown_signal(signal.SIGTERM, None)
 
         assert daemon.shutdown_requested() is True
+
+
+class TestRunDaemon:
+    """Startet run_daemon() mit echter Überwachung in einem Hintergrund-Thread."""
+
+    @pytest.fixture
+    def pipeline(self, daemon, config, mover, healthcheck, monkeypatch, tmp_path):
+        source, target = tmp_path / "source", tmp_path / "target"
+        source.mkdir()
+        target.mkdir()
+        conf = tmp_path / "fetchbridge.conf"
+        for name in ("SOURCE_DIR", "TARGET_DIR", "ALLOWED_EXTENSIONS", "TEMP_EXTENSIONS", "CLEANUP_EMPTY_DIRS",
+                     "STABILITY_CHECK_INTERVAL", "STABILITY_MAX_CHECKS"):
+            monkeypatch.setattr(config, name, getattr(config, name))
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(config, "CONFIG_FILE", conf)
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "conf.d")
+        monkeypatch.setattr(config, "CONFIG_CHECK_INTERVAL", 1)
+        monkeypatch.setattr(config, "_running_in_container", lambda: False)
+        monkeypatch.setattr(healthcheck, "HEARTBEAT_FILE", tmp_path / "heartbeat")
+        monkeypatch.setattr(daemon, "install_signal_handlers", lambda: None)
+        monkeypatch.setattr(daemon, "setup_logging", lambda cfg: None)
+        monkeypatch.setattr(mover, "SETTLE_SEC", 0, raising=False)
+
+        class Pipeline:
+            exit_code = None
+
+            def __init__(self):
+                self.source, self.target, self.conf = source, target, conf
+
+            def write_conf(self, general="", mover=""):
+                text = (f"[general]\nsource_dir = {source}\ntarget_dir = {target}\n{general}\n"
+                        f"[mover]\nstability_check_interval = 0\n{mover}\n")
+                conf.write_text(text, encoding="utf-8")
+
+            def _run(self):
+                try:
+                    daemon.run_daemon()
+                except SystemExit as e:
+                    self.exit_code = e.code
+
+            def start(self):
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
+
+            def wait_for(self, condition, timeout=5):
+                end = time.monotonic() + timeout
+                while time.monotonic() < end:
+                    if condition():
+                        return True
+                    time.sleep(0.05)
+                return False
+
+        p = Pipeline()
+        p.write_conf()
+        yield p
+        daemon._shutdown_requested = True
+        if hasattr(p, "thread"):
+            p.thread.join(5)
+            assert not p.thread.is_alive()
+
+    def test_file_finished_during_initial_scan_is_not_missed(self, daemon, pipeline, monkeypatch):
+        real_scan = daemon.scan_existing_files
+
+        def scan_then_new_file(*args):
+            real_scan(*args)
+            (pipeline.source / "late.mkv").write_bytes(b"x")
+
+        monkeypatch.setattr(daemon, "scan_existing_files", scan_then_new_file)
+        pipeline.start()
+
+        assert pipeline.wait_for(lambda: (pipeline.target / "late.mkv").exists())
+
+    def test_recreated_source_dir_is_watched_again(self, pipeline):
+        """inotify hängt am Verzeichnis, nicht am Pfad - der Dämon war danach blind."""
+        pipeline.start()
+        assert pipeline.wait_for((pipeline.source.parent / "heartbeat").exists)
+        pipeline.source.rename(pipeline.source.parent / "old")
+        pipeline.source.mkdir()
+        time.sleep(1.5)
+        (pipeline.source / "video.mkv").write_bytes(b"x")
+
+        assert pipeline.wait_for((pipeline.target / "video.mkv").exists)
+
+    def test_vanished_source_dir_ends_process(self, pipeline):
+        """Wie beim Start: beenden, damit systemd/Docker neu starten statt still weiterzulaufen."""
+        pipeline.start()
+        assert pipeline.wait_for((pipeline.source.parent / "heartbeat").exists)
+        pipeline.source.rmdir()
+
+        assert pipeline.wait_for(lambda: pipeline.exit_code == 1)
+
+    def test_config_change_during_initial_scan_is_applied(self, daemon, config, pipeline, monkeypatch):
+        real_scan = daemon.scan_existing_files
+
+        def scan_and_edit(*args):
+            real_scan(*args)
+            pipeline.write_conf(mover="allowed_extensions = .avi")
+
+        monkeypatch.setattr(daemon, "scan_existing_files", scan_and_edit)
+        pipeline.start()
+
+        assert pipeline.wait_for(lambda: config.ALLOWED_EXTENSIONS == {".avi"})
+
+    def test_unusable_new_target_dir_keeps_daemon_and_old_target(self, pipeline):
+        """Tippfehler in target_dir: vorher Absturz beim Neuladen."""
+        pipeline.start()
+        assert pipeline.wait_for((pipeline.source.parent / "heartbeat").exists)
+        blocker = pipeline.source.parent / "file"
+        blocker.write_bytes(b"")
+        text = pipeline.conf.read_text().replace(str(pipeline.target), str(blocker / "sub"))
+        pipeline.conf.write_text(text)
+        time.sleep(2.5)
+        (pipeline.source / "video.mkv").write_bytes(b"x")
+
+        assert pipeline.wait_for((pipeline.target / "video.mkv").exists)
+
+    def test_heartbeat_is_written_within_a_long_idle_cycle(self, config, pipeline, monkeypatch):
+        """CONFIG_CHECK_INTERVAL über HEARTBEAT_MAX_AGE: Healthcheck dauerhaft rot."""
+        monkeypatch.setattr(config, "CONFIG_CHECK_INTERVAL", 300)
+        heartbeat = pipeline.source.parent / "heartbeat"
+        pipeline.start()
+        assert pipeline.wait_for(heartbeat.exists)
+        heartbeat.unlink()
+
+        assert pipeline.wait_for(heartbeat.exists, timeout=8)
+
+
+@pytest.fixture
+def active_cfg(config, monkeypatch, tmp_path):
+    """Geladene Ausgangskonfiguration für _reload_config()."""
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "fetchbridge.conf")
+    monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "conf.d")
+    monkeypatch.setattr(config, "_running_in_container", lambda: False)
+    config.CONFIG_FILE.write_text(f"[general]\ntarget_dir = {tmp_path / 'custom'}\n")
+    cfg = config.load_config()
+    for key in ("source_dir", "target_dir", "allowed_extensions", "temp_extensions", "cleanup_empty_dirs",
+                "stability_check_interval", "stability_max_checks"):
+        monkeypatch.setattr(config, key.upper(), cfg[key])
+    return cfg
+
+
+class TestReloadConfig:
+    def test_broken_file_keeps_previous_settings(self, daemon, config, active_cfg, tmp_path):
+        """Ein Tippfehler setzte target_dir still auf den Default zurück - Videos im falschen Ordner."""
+        config.CONFIG_FILE.write_text(f"[general\ntarget_dir = {tmp_path / 'custom'}\n")
+
+        assert daemon._reload_config(active_cfg) is active_cfg
+        assert config.TARGET_DIR == tmp_path / "custom"
+
+    def test_file_broken_since_start_does_not_block_other_changes(self, daemon, config, active_cfg, tmp_path):
+        config.CONF_D_DIR.mkdir()
+        (config.CONF_D_DIR / "bad.conf").write_text("kaputt\n")
+        active = config.load_config()
+        config.CONFIG_FILE.write_text(f"[general]\ntarget_dir = {tmp_path / 'other'}\n")
+
+        daemon._reload_config(active)
+
+        assert config.TARGET_DIR == tmp_path / "other"
+
+    def test_new_target_without_volume_is_rejected_in_container(self, daemon, config, active_cfg, tmp_path, monkeypatch):
+        """Beim Start wird das geprüft, beim Neuladen nicht: Dateien im flüchtigen Container-Layer."""
+        monkeypatch.setattr(config, "_running_in_container", lambda: True)
+        monkeypatch.setattr(config, "_is_dedicated_mount", lambda p: False)
+        config.CONFIG_FILE.write_text(f"[general]\ntarget_dir = {tmp_path / 'other'}\n")
+
+        daemon._reload_config(active_cfg)
+
+        assert config.TARGET_DIR == tmp_path / "custom"
+
+    def test_changed_log_file_is_applied(self, daemon, config, active_cfg, tmp_path, monkeypatch):
+        """README: alles außer source_dir wird im laufenden Betrieb übernommen."""
+        calls = []
+        monkeypatch.setattr(daemon, "setup_logging", calls.append)
+        config.CONFIG_FILE.write_text(
+            f"[general]\ntarget_dir = {tmp_path / 'custom'}\nlog_file = {tmp_path / 'x.log'}\n")
+
+        daemon._reload_config(active_cfg)
+
+        assert [c["log_file"] for c in calls] == [str(tmp_path / "x.log")]

@@ -7,6 +7,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from fetchbridge import config
+
 logger = logging.getLogger(__name__)
 
 
@@ -30,12 +32,14 @@ def _default_health_dir() -> str:
 # Der Daemon aktualisiert den Zeitstempel dieser Datei regelmäßig; der
 # Healthcheck-Subcommand (--healthcheck) prüft nur, ob sie "frisch" genug
 # ist. Erkennt sowohl tote als auch hängende (deadlocked) Prozesse.
-HEARTBEAT_FILE = Path(os.getenv("HEARTBEAT_FILE", str(Path(_default_health_dir()) / "fetchbridge.heartbeat")))
-HEARTBEAT_MAX_AGE = int(os.getenv("HEARTBEAT_MAX_AGE", "60"))
+HEARTBEAT_FILE = Path(config._env("HEARTBEAT_FILE", str(Path(_default_health_dir()) / "fetchbridge.heartbeat")))
+HEARTBEAT_MAX_AGE = config._number("HEARTBEAT_MAX_AGE", config._env("HEARTBEAT_MAX_AGE", "60"), 60, 1)
 
 
 def write_heartbeat():
     """Schreibt den aktuellen Zeitstempel in die Heartbeat-Datei."""
+    global _last_written
+    _last_written = time.monotonic()
     try:
         # O_NOFOLLOW: liegt die Datei im gemeinsamen /tmp (Fallback ohne
         # /var/run/fetchbridge, siehe _default_health_dir()), folgt der
@@ -45,6 +49,19 @@ def write_heartbeat():
             f.write(str(time.time()))
     except OSError as e:
         logger.warning(f"Konnte Heartbeat-Datei nicht schreiben ({HEARTBEAT_FILE}): {e}")
+
+
+_last_written = float("-inf")
+
+
+def write_heartbeat_if_due(interval: float = 5):
+    """
+    Heartbeat während langer Arbeit (großes Video kopieren, Startscan), höchstens
+    alle interval Sekunden. Nur aus echtem Fortschritt heraus aufrufen, damit
+    ein hängender Prozess weiterhin auffällt.
+    """
+    if time.monotonic() - _last_written >= interval:
+        write_heartbeat()
 
 
 def check_healthcheck() -> int:
@@ -75,7 +92,11 @@ def check_healthcheck() -> int:
         return 1
 
     age = time.time() - last_beat
-    if age > HEARTBEAT_MAX_AGE:
+    # Auch nach unten begrenzen: ein Heartbeat aus der Zukunft (Uhr wurde
+    # zurückgestellt) hielte einen toten Dämon sonst beliebig lange "gesund".
+    # Ein lebender Dämon überschreibt ihn nach wenigen Sekunden. Als
+    # Bereichsprüfung geschrieben, damit auch "nan" durchfällt.
+    if not -HEARTBEAT_MAX_AGE <= age <= HEARTBEAT_MAX_AGE:
         print(f"UNHEALTHY: Letzter Heartbeat ist {age:.0f}s alt (Limit: {HEARTBEAT_MAX_AGE}s)")
         return 1
 
